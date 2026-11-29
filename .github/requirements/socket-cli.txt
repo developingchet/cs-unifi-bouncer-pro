@@ -340,9 +340,9 @@ idna==3.20 \
     --hash=sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
     # via requests
-markdown==3.11.2 \
-    --hash=sha256:87bf5d90f2d2882e2c02fcda182c2800456b985bff38913867c49706481514b0 \
-    --hash=sha256:f80390747a2a0ff2ba54da074ce4f862f72a6685f608cd2637b646a6d83993f5
+markdown==3.11.3 \
+    --hash=sha256:81eb91631dc97ad1efbc76019ef0f80fe90ca49ddf81546752d79989c3bfff3e \
+    --hash=sha256:e1a31a112232504d753e5c01bb8c2de90d3f0ba986b063e10770cf7695b09e73
     # via socketsecurity
 mdutils==1.8.1 \
     --hash=sha256:3d62d0a4d19fcd68d1daf956d1832f4a598663c73022bd95b09fae69c994b5ac \
@@ -370,14 +370,14 @@ smmap==5.0.3 \
     --hash=sha256:4d9debb8b99007ae47165abc08670bd74cb74b5227dda7f643eccc4e9eb5642c \
     --hash=sha256:c106e05d5a61449cf6ba9a1e650227ecfb141590d2a98412103ff35d89fc7b2f
     # via gitdb
-socketdev==3.6.2 \
-    --hash=sha256:ad51c879cad8d897ed1b949339fb7aded30d0fe25b2a3810c83079887e8610b5 \
-    --hash=sha256:ea94b2da1bdb89f3b70209b606f3abe5c609f66549c1deb160cf18f58e0c2e48
+socketdev==3.6.4 \
+    --hash=sha256:01facf828a77916d31012e5a3a77c0fa8655036c61b009966073e42edda279eb \
+    --hash=sha256:882c2e525158da361f9399b6958758b071bdea126c9a03bc2bc7413d3b7348da
     # via socketsecurity
-socketsecurity==2.11.11 \
-    --hash=sha256:317ca858cc9a1bb29a10e3998dbfd397c81fcf5c2ad87b42d15fdfe42ff5cfa1 \
-    --hash=sha256:fc2baa537398e4b981f198501d7d8ff7038e693962e1ecbc7e03276cbcb5adbe
-    # via -r .github/requirements/socket-cli.in
+socketsecurity==2.15.1 \
+    --hash=sha256:0d6ce0b0e68e478cfedeb15e5a1efbc5f0c445b3b32fc4783428734bd28f0668 \
+    --hash=sha256:7486b81bfc389992bf2f7a373420dc4a6c872721c58329b23d52a18bc4f6d14e
+    # via -r socket-cli.in
 soupsieve==4.1 \
     --hash=sha256:ca9abf7126667010d8f6e9b39bfc1bc3b23c8aed9bcb0f54a754dde969bb8aab \
     --hash=sha256:e4d667b3974ce6e038e7390486b8093369854a1d345ffdd4c121dfc4a782e809
