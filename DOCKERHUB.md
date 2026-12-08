@@ -20,21 +20,30 @@ It uses zone-based policies or legacy `WAN_IN` rules, chosen per site at startup
 
 ```yaml
 services:
-  bouncer:
+  cs-unifi-bouncer-pro:
     image: developingchet/cs-unifi-bouncer-pro:latest
     restart: unless-stopped
     environment:
       UNIFI_URL: https://192.168.1.1
-      UNIFI_API_KEY: your-api-key
-      CROWDSEC_LAPI_URL: http://crowdsec:8080
-      CROWDSEC_LAPI_ALLOW_HTTP: "true"
-      CROWDSEC_LAPI_KEY: your-bouncer-key
+      UNIFI_API_KEY_FILE: /run/secrets/unifi_api_key
+      CROWDSEC_LAPI_URL: https://crowdsec:8080
+      CROWDSEC_LAPI_KEY_FILE: /run/secrets/crowdsec_lapi_key
       ZONE_PAIRS: External->Dmz
+    secrets:
+      - unifi_api_key
+      - crowdsec_lapi_key
     volumes:
       - bouncer-data:/data
+secrets:
+  unifi_api_key:
+    file: ./secrets/unifi_api_key
+  crowdsec_lapi_key:
+    file: ./secrets/crowdsec_lapi_key
 volumes:
   bouncer-data:
 ```
+
+Put the UniFi API key and the bouncer key from `cscli bouncers add unifi-bouncer` in the two files under `./secrets/`. The container runs as UID 65532 and Compose mounts the files with their host ownership, so make them readable by that user only (`sudo chown 65532:65532 secrets/unifi_api_key secrets/crowdsec_lapi_key` and `sudo chmod 400` on both). The service name matches the shipped `docker-compose.yml`, so commands such as `docker compose exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status bans` work against either. A LAPI that serves plain HTTP also needs `CROWDSEC_LAPI_ALLOW_HTTP=true` with an `http://` URL; use that only on a trusted, same-host Docker network.
 
 For full setup including CrowdSec registration, TLS, multi-site, and Docker Secrets support, see the [Setup Guide](https://github.com/developingchet/cs-unifi-bouncer-pro/blob/main/docs/SETUP.md).
 
