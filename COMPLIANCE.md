@@ -46,7 +46,7 @@ workflow identity. Docker Hub and `ghcr.io/developingchet/cs-unifi-bouncer-pro`
 each store their own copy of the signature and attestations.
 
 ```bash
-cosign verify developingchet/cs-unifi-bouncer-pro:2.4.1 \
+cosign verify developingchet/cs-unifi-bouncer-pro:2.4.2 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 ```
@@ -61,7 +61,7 @@ binaries, signed through GitHub Actions OIDC. Each image attestation is also
 pushed to its registry.
 
 ```bash
-gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:2.4.1 \
+gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:2.4.2 \
   --repo developingchet/cs-unifi-bouncer-pro
 gh attestation verify cs-unifi-bouncer-pro-linux-amd64 \
   --repo developingchet/cs-unifi-bouncer-pro
@@ -199,16 +199,16 @@ the source of truth.
 | `actions/upload-artifact` | v7.0.2 | release, Scorecard |
 | `anchore/sbom-action` | v0 | release |
 | `aquasecurity/trivy-action` | v0.36.0 | CI, release, image-scan |
-| `github/codeql-action/upload-sarif` | v4.39.3 | release, image-scan, Scorecard |
+| `github/codeql-action/upload-sarif` | v4.39.5 | release, image-scan, Scorecard |
 | `docker/build-push-action` | v7.4.0 | CI, release |
 | `docker/login-action` | v4.8.0 | release |
 | `docker/metadata-action` | v6.2.0 | release |
 | `docker/setup-buildx-action` | v4.4.1 | CI, release |
 | `docker/setup-qemu-action` | v4.4.0 | release |
 | `golangci/golangci-lint-action` | v9 | CI |
-| `ossf/scorecard-action` | v2.5.0 | Scorecard |
+| `ossf/scorecard-action` | v2.6.0 | Scorecard |
 | `peter-evans/dockerhub-description` | v5.0.0 | release, update-dockerhub |
-| `sigstore/cosign-installer` | v4.1.3 | release |
+| `sigstore/cosign-installer` | v4.1.4 | release |
 | `softprops/action-gh-release` | v2 | release |
 
 CI runs race tests, lint, `govulncheck`, and a container scan before a release.
@@ -227,12 +227,12 @@ Independent verification of each supply chain claim:
 
 ```bash
 # Verify image signature
-cosign verify developingchet/cs-unifi-bouncer-pro:2.4.1 \
+cosign verify developingchet/cs-unifi-bouncer-pro:2.4.2 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
 # Inspect SBOM attestation
-cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.4.1 \
+cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.4.2 \
   --type cyclonedx \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
