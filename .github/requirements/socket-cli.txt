@@ -340,21 +340,21 @@ idna==3.20 \
     --hash=sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
     # via requests
-markdown==3.11.3 \
-    --hash=sha256:81eb91631dc97ad1efbc76019ef0f80fe90ca49ddf81546752d79989c3bfff3e \
-    --hash=sha256:e1a31a112232504d753e5c01bb8c2de90d3f0ba986b063e10770cf7695b09e73
+markdown==3.11.4 \
+    --hash=sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075 \
+    --hash=sha256:c911a757f33d64a2578bed2d20c57e007b2aedd8a67bceabd593b31143d54ead
     # via socketsecurity
 mdutils==1.8.1 \
     --hash=sha256:3d62d0a4d19fcd68d1daf956d1832f4a598663c73022bd95b09fae69c994b5ac \
     --hash=sha256:cdce6bde79822a7fea3c8fd6426cea0acfadd0f94ee3d3ebfa09aa38b561af35
     # via socketsecurity
-packaging==26.3 \
-    --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79 \
-    --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
     # via socketsecurity
-prettytable==3.18.0 \
-    --hash=sha256:439217116152244369caf3d9f1caf2f9fe29b03bd79e88d2928c8e718c95d680 \
-    --hash=sha256:b3346e0e6f79180833aebaac088ae926340586cf6d7d991b9eb125b65f72313a
+prettytable==3.19.0 \
+    --hash=sha256:0ecedd6d9a560b330503bef15791b77954fa46b7123203d91e463330b61959ba \
+    --hash=sha256:66d0eaf75f21198e92ce09e59a12c140be76c78b8a89252e7e87ac8994f96383
     # via socketsecurity
 python-dotenv==1.2.4 \
     --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
@@ -374,9 +374,9 @@ socketdev==3.6.4 \
     --hash=sha256:01facf828a77916d31012e5a3a77c0fa8655036c61b009966073e42edda279eb \
     --hash=sha256:882c2e525158da361f9399b6958758b071bdea126c9a03bc2bc7413d3b7348da
     # via socketsecurity
-socketsecurity==2.15.1 \
-    --hash=sha256:0d6ce0b0e68e478cfedeb15e5a1efbc5f0c445b3b32fc4783428734bd28f0668 \
-    --hash=sha256:7486b81bfc389992bf2f7a373420dc4a6c872721c58329b23d52a18bc4f6d14e
+socketsecurity==2.16.6 \
+    --hash=sha256:53689439f1aa324d7a0aecc36cd6b77d6a7fc6d8b21c83139fbef53447e26262 \
+    --hash=sha256:b927e0162303713310a7160f936dad4733dbfe29ae98a3fceb89bd07bb27e9b7
     # via -r socket-cli.in
 soupsieve==4.1 \
     --hash=sha256:ca9abf7126667010d8f6e9b39bfc1bc3b23c8aed9bcb0f54a754dde969bb8aab \
