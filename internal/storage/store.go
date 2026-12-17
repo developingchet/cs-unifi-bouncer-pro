@@ -39,8 +39,21 @@ type PolicyRecord struct {
 	Mode    string // "legacy" or "zone"
 }
 
+// Checkpoint records a durable import or write boundary. Keys never contain URLs.
+type Checkpoint struct {
+	At          time.Time `json:"at"`
+	Size        int       `json:"size,omitempty"`
+	Failures    int       `json:"failures,omitempty"`
+	FailedSince time.Time `json:"failed_since,omitzero"`
+}
+
+const StartupKey = "startup"
+
 // Store is the persistence interface for the bouncer.
 type Store interface {
+	Checkpoints() (map[string]Checkpoint, error)
+	SaveCheckpoint(string, Checkpoint) error
+	BanUpdate(map[string]BanEntry, []string) error
 	// Ban operations
 	BanExists(ip string) (bool, error)
 	BanGet(ip string) (*BanEntry, error)
@@ -75,4 +88,47 @@ type Store interface {
 	// Utility
 	SizeBytes() (int64, error)
 	Close() error
+}
+
+type Counts struct {
+	Active, Expired, Pending, Groups, Policies int
+	LastGroupUpdate                            time.Time
+}
+
+// WalkBans prefers a streaming read for stores that support it.
+func WalkBans(s Store, visit func(string, BanEntry)) error {
+	if db, ok := s.(interface {
+		VisitBans(func(string, BanEntry)) error
+	}); ok {
+		return db.VisitBans(visit)
+	}
+	bans, err := s.BanList()
+	if err != nil {
+		return err
+	}
+	for k, e := range bans {
+		visit(k, e)
+	}
+	return nil
+}
+
+// ReadBans returns only existing keys. A bbolt store serves the entire bounded
+// batch in one snapshot. The returned map can be reused for pending writes.
+func ReadBans(s Store, keys []string) (map[string]BanEntry, error) {
+	if db, ok := s.(interface {
+		readBans([]string) (map[string]BanEntry, error)
+	}); ok {
+		return db.readBans(keys)
+	}
+	entries := make(map[string]BanEntry, len(keys))
+	for _, ip := range keys {
+		entry, err := s.BanGet(ip)
+		if err != nil {
+			return nil, err
+		}
+		if entry != nil {
+			entries[ip] = *entry
+		}
+	}
+	return entries, nil
 }

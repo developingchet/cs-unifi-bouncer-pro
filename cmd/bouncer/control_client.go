@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/bouncer"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
@@ -20,12 +21,17 @@ import (
 // maxControlResponse bounds a control or sync status answer.
 const maxControlResponse = 1 << 20
 
+// liveLockProbeTimeout bounds how long CLI commands wait on bouncer.db's lock
+// before routing through the running daemon's local HTTP endpoints. An unlocked
+// file opens immediately; a daemon holds its exclusive lock for its lifetime.
+const liveLockProbeTimeout = 150 * time.Millisecond
+
 // daemonRunning reports whether a running bouncer holds the database in
 // dataDir, the way status decides to read a snapshot: the read-only open
 // fails with ErrDatabaseLocked while the daemon holds its lock. A database
 // that does not exist yet means no daemon has it.
 func daemonRunning(dataDir string) bool {
-	store, err := storage.NewBboltStoreReadOnly(dataDir)
+	store, err := storage.NewBboltStoreReadOnlyTimeout(dataDir, liveLockProbeTimeout)
 	if errors.Is(err, storage.ErrDatabaseLocked) {
 		return true
 	}

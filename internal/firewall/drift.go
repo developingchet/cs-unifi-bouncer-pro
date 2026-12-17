@@ -21,31 +21,32 @@ func stripPlaceholders(members []string) []string {
 	return out
 }
 
-// remoteMembersByID returns the controller's current members for every shard
-// object of this manager's mode, keyed by UniFi ID. Placeholders are kept:
-// a placeholder address can also be a real ban, so diffMembers decides.
+// remoteMembersByID verifies identity before a stale shard can be rewritten.
 func (sm *ShardManager) remoteMembersByID(ctx context.Context) (map[string][]string, error) {
-	remote := make(map[string][]string)
-	if sm.mode == "zone" {
-		tmls, err := sm.ctrl.ListTrafficMatchingLists(ctx, sm.site)
-		if err != nil {
-			return nil, fmt.Errorf("list traffic matching lists: %w", err)
+	api, err := sm.listAPIShardObjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	remote := map[string][]string{}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	for _, s := range sm.fam.Shards {
+		if s.ID == "" {
+			continue
 		}
-		for _, t := range tmls {
+		if err := sm.validateObject(api, s.Name); err != nil {
+			return nil, err
+		}
+		if g, ok := api.groups[s.Name]; ok && g.ID == s.ID {
+			remote[s.ID] = g.GroupMembers
+		}
+		if t, ok := api.tmls[s.Name]; ok && t.ID == s.ID {
 			values := make([]string, 0, len(t.Items))
 			for _, item := range t.Items {
 				values = append(values, item.Value)
 			}
-			remote[t.ID] = values
+			remote[s.ID] = values
 		}
-		return remote, nil
-	}
-	groups, err := sm.ctrl.ListFirewallGroups(ctx, sm.site)
-	if err != nil {
-		return nil, fmt.Errorf("list firewall groups: %w", err)
-	}
-	for _, g := range groups {
-		remote[g.ID] = g.GroupMembers
 	}
 	return remote, nil
 }
@@ -64,10 +65,11 @@ func (sm *ShardManager) MarkRemoteDrift(ctx context.Context) (missing, extra int
 		return 0, 0, err
 	}
 
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
+	sm.mu.Lock()
+	var absent []*Shard
 	family := sm.fam
 	if family == nil {
+		sm.mu.Unlock()
 		return 0, 0, nil
 	}
 	for _, shard := range family.Shards {
@@ -79,7 +81,7 @@ func (sm *ShardManager) MarkRemoteDrift(ctx context.Context) (missing, extra int
 		}
 		members, found := remote[shard.ID]
 		if !found {
-			// Deleted out of band; startup reconciliation recreates it.
+			absent = append(absent, shard)
 			continue
 		}
 		// Members the controller refused are not written while the refusal
@@ -96,9 +98,17 @@ func (sm *ShardManager) MarkRemoteDrift(ctx context.Context) (missing, extra int
 		missing += m
 		extra += e
 		shard.IPs.MarkStale()
+		sm.metricsStale = true
 		sm.log.Warn().Str("site", sm.site).Str("shard", shard.Name).
 			Int("missing", m).Int("unexpected", e).
 			Msg("shard changed outside the bouncer; rewriting it")
+	}
+	sm.mu.Unlock()
+	for _, shard := range absent {
+		if !sm.handleShardNotFound(ctx, shard) {
+			return missing, extra, fmt.Errorf("cannot confirm absence of shard %q", shard.Name)
+		}
+		missing += shard.IPs.Len()
 	}
 	return missing, extra, nil
 }
@@ -110,13 +120,7 @@ func (sm *ShardManager) MarkRemoteDrift(ctx context.Context) (missing, extra int
 // under a new ID, that ID is adopted. It reports whether the 404 was resolved;
 // false means it was transient and the write should be retried as a failure.
 func (sm *ShardManager) handleShardNotFound(ctx context.Context, shard *Shard) bool {
-	var id string
-	var err error
-	if sm.mode == "zone" {
-		id, err = sm.lookupTMLByName(ctx, shard.Name)
-	} else {
-		id, err = sm.lookupGroupByName(ctx, shard.Name)
-	}
+	id, err := sm.lookupShardObjectByName(ctx, shard.Name)
 	if err != nil {
 		sm.log.Warn().Err(err).Str("shard", shard.Name).
 			Msg("shard write returned 404 and the controller cannot be listed; treating as transient")
@@ -133,6 +137,8 @@ func (sm *ShardManager) handleShardNotFound(ctx context.Context, shard *Shard) b
 		sm.log.Warn().Str("shard", shard.Name).Str("old_id", shard.ID).Str("new_id", id).
 			Msg("shard object was recreated outside the bouncer; adopting its ID")
 		shard.ID = id
+		shard.activationPending = true
+		sm.metricsStale = true
 		shard.IPs.MarkStale()
 		_ = sm.store.SetGroup(cacheKey(sm.site, shard.Name), storage.GroupRecord{
 			UnifiID: id, Site: sm.site, Index: shard.Index, Members: shard.IPs.Members(), IPv6: sm.ipv6})
@@ -140,6 +146,8 @@ func (sm *ShardManager) handleShardNotFound(ctx context.Context, shard *Shard) b
 	}
 	sm.log.Warn().Str("shard", shard.Name).Str("shard_id", shard.ID).
 		Msg("shard object was deleted outside the bouncer; resetting to Pending for re-creation")
+	shard.IPs.MarkStale()
+	sm.metricsStale = true
 	shard.State = ShardStatePending
 	shard.ID = ""
 	_ = sm.store.SetGroup(cacheKey(sm.site, shard.Name), storage.GroupRecord{Site: sm.site, Index: shard.Index, IPv6: sm.ipv6})

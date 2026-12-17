@@ -16,6 +16,7 @@ import (
 
 // ZoneConfig holds configuration for zone-based firewall mode.
 type ZoneConfig struct {
+	IPv6Disabled bool
 	// ZonePairs holds the inbound pairs followed by the egress pairs
 	// (ZonePair.Egress) of every site; sitePairs picks a site's own.
 	ZonePairs              []config.ZonePair
@@ -33,12 +34,13 @@ var errNoZonePairs = errors.New("no zone pairs configured; refusing to manage zo
 
 // ZoneManager manages zone-based firewall policies.
 type ZoneManager struct {
-	cfg   ZoneConfig
-	namer *Namer
-	ctrl  controller.Controller
-	store storage.Store
-	log   zerolog.Logger
-	opMu  sync.Mutex // serialize config reload with policy operations
+	preview bool // Only the private planner instance may simulate missing filters.
+	cfg     ZoneConfig
+	namer   *Namer
+	ctrl    controller.Controller
+	store   storage.Store
+	log     zerolog.Logger
+	opMu    sync.Mutex // serialize config reload with policy operations
 
 	mu           sync.RWMutex
 	zoneCache    map[string]map[string]string     // site -> zone name -> zone ID
@@ -69,6 +71,9 @@ func (zm *ZoneManager) Bootstrap(ctx context.Context, sites []string) error {
 	defer zm.opMu.Unlock()
 	for _, site := range sites {
 		pairs := zm.sitePairs(site)
+		if err := zm.validateNames(site, pairs); err != nil {
+			return err
+		}
 		siteID, err := zm.ctrl.GetSiteID(ctx, site)
 		if err != nil {
 			return fmt.Errorf("resolve site UUID for %q: %w", site, err)
@@ -142,6 +147,9 @@ func (zm *ZoneManager) Reload(ctx context.Context, sites []string, pairs []confi
 		return fmt.Errorf("reload: %w", errNoZonePairs)
 	}
 	for _, site := range sites {
+		if err := zm.validateNames(site, config.PairsForSite(pairs, site)); err != nil {
+			return err
+		}
 		if len(config.PairsForSite(pairs, site)) == 0 {
 			return fmt.Errorf("reload site %q: %w", site, errNoZonePairs)
 		}
@@ -284,7 +292,7 @@ func (zm *ZoneManager) cleanupOrphanedBlockPolicies(ctx context.Context, site st
 	// Pass 1 — bbolt-based: handles the normal case where bbolt tracks the policy.
 	allBbolt, err := zm.store.ListPolicies()
 	if err != nil {
-		zm.log.Warn().Err(err).Str("site", site).Msg("orphan cleanup: failed to list bbolt policies")
+		return fmt.Errorf("orphan cleanup: list policies: %w", err)
 	} else {
 		for key, rec := range allBbolt {
 			if rec.Site != site || rec.Mode != "zone" {
@@ -308,7 +316,7 @@ func (zm *ZoneManager) cleanupOrphanedBlockPolicies(ctx context.Context, site st
 			}
 			// Keep the cache record if deletion failed so the next reconcile retries it.
 			if delErr := zm.store.DeletePolicy(key); delErr != nil {
-				zm.log.Warn().Err(delErr).Str("policy", name).Msg("failed to remove orphaned policy from bbolt")
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("remove cached policy %s: %w", name, delErr))
 			}
 		}
 	}
@@ -407,4 +415,43 @@ func (zm *ZoneManager) DeletePolicies(ctx context.Context, site string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (zm *ZoneManager) validateNames(site string, pairs []config.ZonePair) error {
+	seen := map[string]string{}
+	for _, p := range pairs {
+		for _, v6 := range []bool{false, true} {
+			if v6 && zm.cfg.IPv6Disabled || !pairCoversFamily(p, v6) {
+				continue
+			}
+			for idx := range 2 {
+				name, err := zm.policyName(site, p, v6, idx)
+				if err != nil {
+					return err
+				}
+				desc := fmt.Sprintf("%s -> %s egress=%t %s shard %d", p.Src, p.Dst, p.Egress, Family(v6), idx)
+				if prev, ok := seen[name]; ok {
+					return fmt.Errorf("site %s policy name %q collides for %s and %s", site, name, prev, desc)
+				}
+				seen[name] = desc
+			}
+		}
+	}
+	return nil
+}
+
+// ManagedSites selects only zone sites that were bootstrapped.
+func (zm *ZoneManager) ManagedSites(sites []string) []string {
+	zm.mu.RLock()
+	defer zm.mu.RUnlock()
+	if zm.zoneCache == nil {
+		return sites
+	}
+	var out []string
+	for _, site := range sites {
+		if _, ok := zm.zoneCache[site]; ok {
+			out = append(out, site)
+		}
+	}
+	return out
 }

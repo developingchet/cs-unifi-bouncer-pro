@@ -161,6 +161,11 @@ Exits 0 when all checks pass, 1 if any check fails.`,
 			checks = append(checks, diagCheck{"unifi_reachable", "PASS", cfg.UnifiURL + " ping ok"})
 		}
 
+		if err := resolveSites(ctx, cfg, ctrl, zerolog.Nop()); err != nil {
+			printDiagChecks(checks)
+			return err
+		}
+		checks = append(checks, diagCheck{"effective_sites", "PASS", fmt.Sprint(cfg.UnifiSites)})
 		versionCheck, zoneOnly := diagnoseVersion(ctx, ctrl, cfg)
 		checks = append(checks, versionCheck)
 		allPass = allPass && versionCheck.status != "FAIL"

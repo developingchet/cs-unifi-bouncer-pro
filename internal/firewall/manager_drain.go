@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 )
 
 // PrepareDrain discovers existing shards without provisioning policies or rules.
@@ -105,6 +106,17 @@ func (m *managerImpl) Drain(ctx context.Context, sites []string) error {
 			continue
 		}
 
+		// Validate cached IDs before deleting any rules. A controller may
+		// have reused an old ID for a different name or object type.
+		objects, err := m.listShardObjectIDs(ctx, site)
+		if err == nil {
+			err = objects.validate(site, groups)
+		}
+		if err != nil {
+			drainErrors = append(drainErrors, err)
+			continue
+		}
+
 		// Rules and policies must be gone before their groups can be deleted.
 		// Converted legacy rules go first: they are recognised by the legacy
 		// rule records that DeleteRules removes.
@@ -118,11 +130,6 @@ func (m *managerImpl) Drain(ctx context.Context, sites []string) error {
 			continue
 		}
 		if err := m.drainZoneExtras(ctx, site); err != nil {
-			drainErrors = append(drainErrors, err)
-			continue
-		}
-		objects, err := m.listShardObjectIDs(ctx, site)
-		if err != nil {
 			drainErrors = append(drainErrors, err)
 			continue
 		}
@@ -203,27 +210,33 @@ func (m *managerImpl) drainZoneExtras(ctx context.Context, site string) error {
 // shardObjectIDs holds the controller IDs of a site's address groups and
 // traffic matching lists.
 type shardObjectIDs struct {
-	groups map[string]bool
-	tmls   map[string]bool
+	groups map[string]drainIdentity
+	tmls   map[string]drainIdentity
 }
 
 // listShardObjectIDs lists the site's address groups and traffic matching
 // lists. The listing of the configured mode must succeed. The other kind may
 // be unavailable on the controller, in which case nothing of it can exist.
 func (m *managerImpl) listShardObjectIDs(ctx context.Context, site string) (shardObjectIDs, error) {
-	ids := shardObjectIDs{groups: map[string]bool{}, tmls: map[string]bool{}}
+	ids := shardObjectIDs{groups: map[string]drainIdentity{}, tmls: map[string]drainIdentity{}}
 	zone := m.cachedMode(site) == "zone"
 
 	groups, groupsErr := m.ctrl.ListFirewallGroups(ctx, site)
 	if groupsErr == nil {
 		for _, g := range groups {
-			ids.groups[g.ID] = true
+			if _, dup := ids.groups[g.ID]; dup {
+				return ids, fmt.Errorf("ambiguous firewall group ID on %s", site)
+			}
+			ids.groups[g.ID] = drainIdentity{g.Name, g.GroupType}
 		}
 	}
 	tmls, tmlsErr := m.ctrl.ListTrafficMatchingLists(ctx, site)
 	if tmlsErr == nil {
 		for _, t := range tmls {
-			ids.tmls[t.ID] = true
+			if _, dup := ids.tmls[t.ID]; dup {
+				return ids, fmt.Errorf("ambiguous list ID on %s", site)
+			}
+			ids.tmls[t.ID] = drainIdentity{t.Name, t.Type}
 		}
 	}
 	if zone && tmlsErr != nil {
@@ -242,11 +255,36 @@ func (m *managerImpl) listShardObjectIDs(ctx context.Context, site string) (shar
 // has to be looked up rather than discovered by a failed delete. An ID that is
 // listed under neither kind is already gone.
 func (m *managerImpl) deleteDrainGroup(ctx context.Context, site, id string, objects shardObjectIDs) error {
+	_, list := objects.tmls[id]
+	_, group := objects.groups[id]
 	switch {
-	case objects.tmls[id]:
+	case list && group:
+		return fmt.Errorf("ambiguous shard ID on %s", site)
+	case list:
 		return m.ctrl.DeleteTrafficMatchingList(ctx, site, id)
-	case objects.groups[id]:
+	case group:
 		return m.ctrl.DeleteFirewallGroup(ctx, site, id)
+	}
+	return nil
+}
+
+type drainIdentity struct{ name, kind string }
+
+func (o shardObjectIDs) validate(site string, records map[string]storage.GroupRecord) error {
+	for key, rec := range records {
+		if rec.Site != site || rec.UnifiID == "" {
+			continue
+		}
+		name := cacheName(key)
+		g, group := o.groups[rec.UnifiID]
+		t, list := o.tmls[rec.UnifiID]
+		kind := "address-group"
+		if rec.IPv6 {
+			kind = "ipv6-address-group"
+		}
+		if group && list || group && (g.name != name || g.kind != kind) || list && (t.name != name || t.kind != tmlTypeForFamily(Family(rec.IPv6))) {
+			return fmt.Errorf("drain site %s: cached shard %q conflicts with controller identity", site, name)
+		}
 	}
 	return nil
 }

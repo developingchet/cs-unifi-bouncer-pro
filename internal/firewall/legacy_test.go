@@ -112,8 +112,8 @@ func TestLegacyManager_RepairsSparseShardRuleReference(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
 	ctrl.SetGroups(testSite, []controller.FirewallGroup{
-		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupMembers: []string{"1.1.1.1"}},
-		{ID: "group-3", Name: "crowdsec-block-v4-3", GroupMembers: []string{"2.2.2.2"}},
+		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupType: "address-group", GroupMembers: []string{"1.1.1.1"}},
+		{ID: "group-3", Name: "crowdsec-block-v4-3", GroupType: "address-group", GroupMembers: []string{"2.2.2.2"}},
 	})
 	ctrl.SetRules(testSite, []controller.FirewallRule{{
 		ID: "rule-3", Name: "crowdsec-drop-v4-3", Enabled: true,
@@ -151,7 +151,7 @@ func TestLegacyManager_AdoptsAndRepairsRuleWithoutCache(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
 	ctrl.SetGroups(testSite, []controller.FirewallGroup{{
-		ID: "group-3", Name: "crowdsec-block-v4-3", GroupMembers: []string{"2.2.2.2"},
+		ID: "group-3", Name: "crowdsec-block-v4-3", GroupType: "address-group", GroupMembers: []string{"2.2.2.2"},
 	}})
 	ctrl.SetRules(testSite, []controller.FirewallRule{{
 		ID: "rule-3", Name: "crowdsec-drop-v4-3", Description: "test",

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/controller"
@@ -45,16 +47,31 @@ func (m *managerImpl) Reconcile(ctx context.Context, sites []string) (*Reconcile
 
 // loadDesiredBans reads the ban database into one address set per family.
 func (m *managerImpl) loadDesiredBans() (desiredBans, error) {
-	bans, err := m.store.BanList()
+	keys, err := m.store.BanKeys()
 	if err != nil {
-		return desiredBans{}, fmt.Errorf("load ban list: %w", err)
+		return desiredBans{}, fmt.Errorf("load ban keys: %w", err)
 	}
-	desired := desiredBans{v4: make(map[string]struct{}), v6: make(map[string]struct{})}
-	for ip, entry := range bans {
-		if entry.IPv6 {
-			desired.v6[ip] = struct{}{}
+	desired := desiredBans{v4: keys, v6: make(map[string]struct{})}
+	for ip := range keys {
+		var addr netip.Addr
+		if strings.Contains(ip, "/") {
+			p, e := netip.ParsePrefix(ip)
+			if e != nil || p != p.Masked() || p.Bits() == p.Addr().BitLen() || p.String() != ip {
+				return desiredBans{}, fmt.Errorf("invalid ban prefix %q", ip)
+			}
+			addr = p.Addr()
 		} else {
-			desired.v4[ip] = struct{}{}
+			addr, err = netip.ParseAddr(ip)
+			if err != nil || addr.Zone() != "" || (addr.Is6() && addr.String() != ip) {
+				return desiredBans{}, fmt.Errorf("invalid ban address %q", ip)
+			}
+		}
+		if addr.Is4In6() {
+			return desiredBans{}, fmt.Errorf("noncanonical mapped address %q", ip)
+		}
+		if addr.Is6() {
+			delete(keys, ip)
+			desired.v6[ip] = struct{}{}
 		}
 	}
 	return desired, nil
@@ -68,7 +85,7 @@ func (m *managerImpl) reconcileSite(ctx context.Context, site string, desired de
 	}
 
 	added, removed, errs = m.diffFamily(ctx, v4Mgr, desired.v4)
-	if ctx.Err() != nil {
+	if len(errs) > 0 || ctx.Err() != nil {
 		return added, removed, errs
 	}
 	if v6Mgr != nil {
@@ -76,7 +93,7 @@ func (m *managerImpl) reconcileSite(ctx context.Context, site string, desired de
 		added += v6Added
 		removed += v6Removed
 		errs = append(errs, v6Errs...)
-		if ctx.Err() != nil {
+		if len(errs) > 0 || ctx.Err() != nil {
 			return added, removed, errs
 		}
 	}
@@ -107,28 +124,29 @@ func (m *managerImpl) reconcileSite(ctx context.Context, site string, desired de
 // that order catches every change made before the re-read. The re-read takes
 // keys only, and is skipped when nothing differs.
 func (m *managerImpl) diffFamily(ctx context.Context, sm *ShardManager, desired map[string]struct{}) (added, removed int, errs []error) {
-	var missing, extra []string
-	for ip := range desired {
-		if !sm.Contains(ip) {
-			missing = append(missing, ip)
-		}
-	}
-	for _, ip := range sm.AllMembers() {
-		if _, ok := desired[ip]; !ok {
-			extra = append(extra, ip)
-		}
-	}
+	missing, extra := sm.diffDesired(desired)
 	if len(missing) == 0 && len(extra) == 0 {
 		return 0, 0, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, 0, []error{err}
 	}
+	m.claimMu.Lock()
+	defer m.claimMu.Unlock()
+	sm.mu.RLock()
+	revision := sm.revision
+	sm.mu.RUnlock()
 	recorded, err := m.store.BanKeys()
 	if err != nil {
 		return 0, 0, []error{fmt.Errorf("re-read ban database: %w", err)}
 	}
 
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if revision != sm.revision {
+		// A direct shard mutation raced the snapshot. Leave it intact for the next pass.
+		return 0, 0, nil
+	}
 	for _, ip := range missing {
 		if ctx.Err() != nil {
 			return added, removed, append(errs, ctx.Err())
@@ -136,11 +154,11 @@ func (m *managerImpl) diffFamily(ctx context.Context, sm *ShardManager, desired 
 		if _, ok := recorded[ip]; !ok {
 			continue
 		}
-		if _, err := sm.Add(ctx, ip); err != nil {
-			errs = append(errs, err)
-		} else {
-			added++
+		if _, owned := sm.fam.ipOwner[ip]; owned {
+			continue
 		}
+		sm.addIPLocked(ip)
+		added++
 	}
 	for _, ip := range extra {
 		if ctx.Err() != nil {
@@ -149,9 +167,7 @@ func (m *managerImpl) diffFamily(ctx context.Context, sm *ShardManager, desired 
 		if _, ok := recorded[ip]; ok {
 			continue
 		}
-		if err := sm.Remove(ctx, ip); err != nil {
-			errs = append(errs, err)
-		} else {
+		if sm.removeIPLocked(ip) {
 			removed++
 		}
 	}

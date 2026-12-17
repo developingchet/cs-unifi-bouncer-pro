@@ -53,7 +53,7 @@ func (m *Manager) Claim(ctx context.Context, ip string, ipv6 bool, source string
 }
 
 // ClaimBatch records every claim and applies the bans that became pending.
-// Each chunk of claimChunkSize claims costs two store transactions: one
+// Each chunk uses one bbolt read and up to two writes: one
 // records the claims, marking first claims pending, and one confirms the bans
 // that were applied. Claims on one address within a batch build on each
 // other in order.
@@ -62,8 +62,14 @@ func (m *Manager) Claim(ctx context.Context, ip string, ipv6 bool, source string
 // context ends the batch: results then covers only the claims handled
 // before it, and the error says why the rest were not.
 func (m *Manager) ClaimBatch(ctx context.Context, claims []Claim) ([]ClaimResult, error) {
-	if m.dryRun {
+	if m.dryRun || len(claims) == 0 {
 		return make([]ClaimResult, len(claims)), nil
+	}
+	if len(claims) <= claimChunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return m.claimChunk(ctx, claims)
 	}
 	results := make([]ClaimResult, 0, len(claims))
 	for start := 0; start < len(claims); start += claimChunkSize {
@@ -167,9 +173,18 @@ func (m *Manager) claimChunk(ctx context.Context, chunk []Claim) ([]ClaimResult,
 // Claims without a source get an error in results and are not recorded.
 func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string]storage.BanEntry, []*pendingBan, error) {
 	now := time.Now().UTC()
-	updates := make(map[string]storage.BanEntry, len(chunk))
+	keys := make([]string, 0, len(chunk))
+	for _, c := range chunk {
+		if c.Source != "" {
+			keys = append(keys, c.IP)
+		}
+	}
+	updates, err := storage.ReadBans(m.store, keys)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read bans: %w", err)
+	}
 	byIP := make(map[string]*pendingBan, len(chunk))
-	var order []*pendingBan
+	order := make([]*pendingBan, 0, len(chunk))
 	for i, c := range chunk {
 		if c.Source == "" {
 			results[i].Err = errSourceRequired
@@ -178,12 +193,6 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 		var existing *storage.BanEntry
 		if entry, seen := updates[c.IP]; seen {
 			existing = &entry
-		} else {
-			stored, err := m.store.BanGet(c.IP)
-			if err != nil {
-				return nil, nil, fmt.Errorf("read ban %s: %w", c.IP, err)
-			}
-			existing = stored
 		}
 		entry, wasActive := withClaim(existing, c.IPv6, c.Source, c.Expiry, now)
 		updates[c.IP] = *entry
@@ -219,7 +228,7 @@ func withClaim(existing *storage.BanEntry, ipv6 bool, source string, expiry, now
 	if existing == nil {
 		entry := &storage.BanEntry{RecordedAt: now, IPv6: ipv6, Pending: true,
 			Claims: map[string]time.Time{source: expiry.UTC()}}
-		entry.ExpiresAt = latestExpiry(entry.Claims)
+		entry.ExpiresAt = expiry.UTC()
 		return entry, false
 	}
 	entry := *existing

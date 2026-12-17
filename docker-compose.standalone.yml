@@ -14,6 +14,7 @@ services:
     image: ${BOUNCER_IMAGE:-developingchet/cs-unifi-bouncer-pro:latest}
     container_name: cs-unifi-bouncer-pro
     restart: unless-stopped
+    stop_grace_period: 40s
     read_only: true
     cap_drop:
       - ALL

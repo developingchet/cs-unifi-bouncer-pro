@@ -91,6 +91,7 @@ type control struct {
 // register adds the endpoints to mux, each behind the same-host and token
 // check of the database snapshot.
 func (c *control) register(mux *http.ServeMux, token string) {
+	mux.Handle(StatusPath, guarded(http.MethodGet, token, c.queryStatus))
 	mux.Handle(ControlBanPath, guarded(http.MethodPost, token, c.ban))
 	mux.Handle(ControlUnbanPath, guarded(http.MethodPost, token, c.unban))
 	mux.Handle(ControlReconcilePath, guarded(http.MethodPost, token, c.reconcile))

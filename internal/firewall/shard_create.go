@@ -57,7 +57,7 @@ func (sm *ShardManager) doCreateUniFiGroup(ctx context.Context, name string) (st
 	existing, lookupErr := sm.lookupShardObjectByName(ctx, name)
 	switch {
 	case lookupErr != nil:
-		return "", fmt.Errorf("create %s %s: look up existing object: %w", objectKind, name, lookupErr)
+		return "", fmt.Errorf("create %s %s: look up existing object: %w", objectKind, name, errors.Join(err, lookupErr))
 	case existing != "":
 		sm.log.Warn().Str("shard", name).Str("id", existing).
 			Msg("shard object already exists on the controller; adopting it")
@@ -96,10 +96,15 @@ func (sm *ShardManager) createShardObject(ctx context.Context, name string) (str
 // lookupShardObjectByName returns the ID of the shard object named name, ""
 // if there is none, or the listing error.
 func (sm *ShardManager) lookupShardObjectByName(ctx context.Context, name string) (string, error) {
-	if sm.mode == "zone" {
-		return sm.lookupTMLByName(ctx, name)
+	api, err := sm.listAPIShardObjects(controller.FreshListing(ctx))
+	if err != nil {
+		return "", err
 	}
-	return sm.lookupGroupByName(ctx, name)
+	if err := sm.validateObject(api, name); err != nil {
+		return "", err
+	}
+	id, _ := sm.apiShardMembers(api, name)
+	return id, nil
 }
 
 const (
@@ -144,7 +149,7 @@ func (sm *ShardManager) recordCreateFailure(shard *Shard, ipCount int, err error
 func (sm *ShardManager) createPendingShard(ctx context.Context, shard *Shard, ipCount int) (bool, error) {
 	if wait := sm.createBackoffRemaining(shard); wait > 0 {
 		sm.log.Debug().Str("shard", shard.Name).Stringer("retry_in", wait).Msg("shard create backing off after failures")
-		return false, nil
+		return false, fmt.Errorf("%w: waiting %s before creating %s", ErrSyncDeferred, wait, shard.Name)
 	}
 	createdID, err := sm.doCreateUniFiGroup(ctx, shard.Name)
 	if err != nil {
@@ -173,46 +178,4 @@ func (sm *ShardManager) createPendingShard(ctx context.Context, shard *Shard, ip
 	}
 	sm.log.Debug().Str("shard", shard.Name).Str("id", createdID).Msg("created shard in UniFi")
 	return true, nil
-}
-
-// Shard objects carry no description field on either API, so the name is the
-// only ownership marker. The adoption lookups below also require the shard's
-// own object type, so a same-named object of another kind (a port list, a
-// group of the other address family) is never taken over and overwritten.
-// They run after a refused create or a 404, which the listing a pass holds
-// does not explain, so they list the controller afresh.
-
-// lookupTMLByName returns the ID of the address TML of this family named
-// name, "" if there is none, or the listing error.
-func (sm *ShardManager) lookupTMLByName(ctx context.Context, name string) (string, error) {
-	tmls, err := sm.ctrl.ListTrafficMatchingLists(controller.FreshListing(ctx), sm.site)
-	if err != nil {
-		return "", err
-	}
-	want := tmlTypeForFamily(Family(sm.ipv6))
-	for _, t := range tmls {
-		if t.Name == name && t.Type == want {
-			return t.ID, nil
-		}
-	}
-	return "", nil
-}
-
-// lookupGroupByName returns the ID of the address group of this family named
-// name, "" if there is none, or the listing error.
-func (sm *ShardManager) lookupGroupByName(ctx context.Context, name string) (string, error) {
-	groups, err := sm.ctrl.ListFirewallGroups(controller.FreshListing(ctx), sm.site)
-	if err != nil {
-		return "", err
-	}
-	want := "address-group"
-	if sm.ipv6 {
-		want = "ipv6-address-group"
-	}
-	for _, g := range groups {
-		if g.Name == name && g.GroupType == want {
-			return g.ID, nil
-		}
-	}
-	return "", nil
 }

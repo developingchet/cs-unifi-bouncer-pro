@@ -43,7 +43,17 @@ func (zm *ZoneManager) EnsurePolicies(ctx context.Context, site string, v4Shards
 		return err
 	}
 
-	// Fetch ALL existing policies once for all zone pairs (avoids one GET per pair).
+	// Refresh filter IDs before rendering policies. A list can change in place.
+	filters, err := zm.ensurePortTMLs(ctx, site, pairs)
+	if err != nil {
+		return fmt.Errorf("verify filters for site %s: %w", site, err)
+	}
+	zm.mu.Lock()
+	if zm.portTMLCache == nil {
+		zm.portTMLCache = map[string]map[string]portTMLIDs{}
+	}
+	zm.portTMLCache[site] = filters
+	zm.mu.Unlock()
 	existingByID, err := zm.policiesByID(ctx, site)
 	if err != nil {
 		return err
@@ -63,9 +73,13 @@ func (zm *ZoneManager) EnsurePolicies(ctx context.Context, site string, v4Shards
 			}
 			for _, ref := range sm.OwnedRefs() {
 				name, err := zm.policyName(site, pair, ipv6, ref.Index)
-				if err == nil {
-					expectedNames[name] = true
+				if err != nil {
+					return err
 				}
+				if expectedNames[name] {
+					return fmt.Errorf("duplicate rendered policy name %q for site %s", name, site)
+				}
+				expectedNames[name] = true
 			}
 		}
 	}
@@ -87,6 +101,9 @@ func (zm *ZoneManager) EnsurePolicies(ctx context.Context, site string, v4Shards
 
 	// Remove any block policies that were managed by this bouncer but whose
 	// zone pair no longer applies to this site.
+	if len(failed) > 0 {
+		return provisionFailure(failed)
+	}
 	if err := zm.cleanupOrphanedBlockPolicies(ctx, site, expectedNames, existingByID); err != nil {
 		return err
 	}
@@ -96,7 +113,9 @@ func (zm *ZoneManager) EnsurePolicies(ctx context.Context, site string, v4Shards
 	zm.mu.RLock()
 	portIDs := zm.portTMLCache[site]
 	zm.mu.RUnlock()
-	zm.cleanupOrphanedPortTMLs(ctx, site, portIDs)
+	if err := zm.cleanupOrphanedPortTMLs(ctx, site, portIDs); err != nil {
+		return err
+	}
 	zm.recordZonePolicies(site, expectedNames, existingByID)
 	return provisionFailure(failed)
 }

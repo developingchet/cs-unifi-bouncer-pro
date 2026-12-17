@@ -153,7 +153,7 @@ func startCloudflareWhitelist(ctx context.Context, cfg *config.Config, ctrl cont
 	if zm != nil {
 		mgr.SetBlockRecreator(zm)
 	}
-	if err := mgr.Sync(ctx, pairs); err != nil {
+	if err := syncWhitelist(ctx, mgr, pairs); err != nil {
 		log.Error().Err(err).
 			Msg("initial Cloudflare whitelist sync FAILED — Cloudflare IPs will NOT be whitelisted until next tick; false positives possible")
 		metrics.CloudflareWhitelistSyncErrors.Inc()
@@ -181,7 +181,7 @@ func runCloudflareRefresh(ctx context.Context, mgr whitelistSyncer, source *clou
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := mgr.Sync(ctx, source.Pairs()); err != nil {
+			if err := syncWhitelist(ctx, mgr, source.Pairs()); err != nil {
 				log.Error().Err(err).Msg("Cloudflare whitelist refresh failed")
 				metrics.CloudflareWhitelistSyncErrors.Inc()
 				fireCloudflareSyncFailed(notifier, "refresh")
@@ -189,7 +189,7 @@ func runCloudflareRefresh(ctx context.Context, mgr whitelistSyncer, source *clou
 			}
 			log.Info().Msg("Cloudflare whitelist refresh complete")
 		case <-source.Changed():
-			if err := mgr.Sync(ctx, source.Pairs()); err != nil {
+			if err := syncWhitelist(ctx, mgr, source.Pairs()); err != nil {
 				log.Error().Err(err).Msg("Cloudflare whitelist sync of the reloaded zone pairs failed")
 				metrics.CloudflareWhitelistSyncErrors.Inc()
 				fireCloudflareSyncFailed(notifier, "reload")
@@ -198,4 +198,22 @@ func runCloudflareRefresh(ctx context.Context, mgr whitelistSyncer, source *clou
 			log.Info().Msg("Cloudflare whitelist synced with the reloaded zone pairs")
 		}
 	}
+}
+
+// Retry transient cleanup failures without waiting a full provider interval.
+func syncWhitelist(ctx context.Context, mgr whitelistSyncer, pairs []whitelist.ZonePairConfig) error {
+	var err error
+	for _, delay := range []time.Duration{0, time.Second, 4 * time.Second} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		if err = mgr.Sync(ctx, pairs); err == nil {
+			return nil
+		}
+	}
+	return err
 }

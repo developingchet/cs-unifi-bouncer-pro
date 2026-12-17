@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
+	"strings"
 	"text/template"
 	"unicode/utf8"
 )
@@ -71,4 +73,88 @@ func validateNameTemplate(name, tmpl string) error {
 		return fmt.Errorf("%s must include {{.Index}} so each shard gets its own name", name)
 	}
 	return nil
+}
+
+// validateRenderedNames tests both initial shard indices across the effective
+// combinations, including overrides supplied for auto-discovered sites.
+func (c *Config) validateRenderedNames() error {
+	sites := c.UnifiSites
+	if c.UnifiSitesAuto {
+		pairs, err := c.ManagedZonePairs()
+		if err != nil && c.FirewallMode != "legacy" {
+			return err
+		}
+		sites = append(PairSites(pairs), "")
+	}
+	return c.ValidateSiteNames(sites)
+}
+
+// ValidateSiteNames checks templates against the final discovery result.
+func (c *Config) ValidateSiteNames(sites []string) error {
+	var pairs []ZonePair
+	var err error
+	if c.FirewallMode != "legacy" {
+		pairs, err = c.ManagedZonePairs()
+		if err != nil {
+			return err
+		}
+	}
+	families := []string{"v4"}
+	if c.FirewallEnableIPv6 {
+		families = append(families, "v6")
+	}
+	for _, setting := range []struct{ key, value string }{
+		{"GROUP_NAME_TEMPLATE", c.GroupNameTemplate}, {"RULE_NAME_TEMPLATE", c.RuleNameTemplate}, {"POLICY_NAME_TEMPLATE", c.PolicyNameTemplate},
+	} {
+		if setting.key == "RULE_NAME_TEMPLATE" && c.FirewallMode == "zone" {
+			continue
+		}
+		t, err := template.New(setting.key).Parse(setting.value)
+		if err != nil {
+			return err
+		}
+		prefix, _, _ := strings.Cut(setting.value, "{{")
+		for _, site := range sites {
+			targets := []ZonePair{{}}
+			if setting.key == "POLICY_NAME_TEMPLATE" {
+				targets = PairsForSite(pairs, site)
+			}
+			seen := map[string]string{}
+			for _, p := range targets {
+				for _, family := range families {
+					if !coversFamily(p, family == "v6") {
+						continue
+					}
+					for i := range 2 {
+						d := NameData{Family: family, Index: i, Site: site, SrcZone: p.Src, DstZone: p.Dst}
+						var buf bytes.Buffer
+						if err := t.Execute(&buf, d); err != nil {
+							return err
+						}
+						name := buf.String()
+						if p.Egress {
+							name = prefix + "egress-" + strings.TrimPrefix(name, prefix)
+						}
+						desc := fmt.Sprintf("%s -> %s egress=%t %s shard %d", p.Src, p.Dst, p.Egress, family, i)
+						if prev, dup := seen[name]; dup || name == "" {
+							return fmt.Errorf("%s on site %s renders %q for %s and %s", setting.key, site, name, prev, desc)
+						}
+						seen[name] = desc
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func coversFamily(p ZonePair, v6 bool) bool {
+	for _, ip := range p.DstIPs {
+		host, _, _ := strings.Cut(ip, "/")
+		a, err := netip.ParseAddr(host)
+		if err == nil && a.Is6() == v6 {
+			return true
+		}
+	}
+	return len(p.DstIPs) == 0
 }

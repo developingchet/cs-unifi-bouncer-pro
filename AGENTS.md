@@ -20,7 +20,7 @@ cs-unifi-bouncer-pro is a Go service that turns CrowdSec ban decisions into fire
 
 ## Setup and checks
 
-Go 1.27.4 (from `go.mod`), Docker Engine 20.10 or newer and Docker Compose v2 are the documented toolchain. Run these from the repository root:
+Go 1.27.5 (from `go.mod`), Docker Engine 20.10 or newer and Docker Compose v2 are the documented toolchain. Run these from the repository root:
 
 ```bash
 go mod download
@@ -33,11 +33,11 @@ golangci-lint run ./...
 bash scripts/validate-seccomp.sh security/seccomp-unifi.json
 ```
 
-`make test`, `make race`, `make lint`, `make build`, `make docker-build` and `make docker-test` wrap the same commands. `make docker-test` builds the image and starts it under the seccomp profile with documentation addresses and placeholder keys; it makes no connection to a real controller.
+`make test`, `make race`, `make lint`, `make build`, `make docker-build` and `make docker-test` wrap the same commands. `make docker-test` builds the image and runs `scripts/test-seccomp.sh` with the seccomp profile, networking disabled, documentation addresses and placeholder keys.
 
 `version` and `validate` need no network access. `diagnose`, `reconcile`, `ban`, `unban` and `drain` contact the configured UniFi controller, and `drain --force` removes managed firewall objects. Keep those commands out of automated checks unless the target is a disposable local lab.
 
-Unit tests replace the LAPI and the UniFi API with `httptest` servers and the fixtures in `internal/testutil/`. They do not need credentials, a running CrowdSec instance or a controller. An end-to-end run that creates a decision and inspects the resulting firewall object is optional and belongs in a disposable local lab, never against a production controller or a real CrowdSec deployment.
+Unit tests replace the LAPI and the UniFi API with `httptest` servers and the fixtures in `internal/testutil/`, covering both zone-based and legacy firewall paths without needing credentials, a running CrowdSec instance, or a controller. Optional live end-to-end tests run exclusively against a disposable local UniFi OS Server running the latest UniFi Network 11.x release (zone-based firewall), never against a standalone pre-11 controller, a production controller, or a real CrowdSec deployment.
 
 ## Conventions
 

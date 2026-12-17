@@ -108,7 +108,7 @@ func TestSyncShard_PutNotFound_Unconfirmed(t *testing.T) {
 			listed: []controller.FirewallGroup{{ID: shardID, Name: shardName, GroupType: "address-group"}}},
 		{name: "listing fails: transient", listErr: errors.New("controller starting"), wantErr: true, wantID: shardID, wantActive: true,
 			listed: []controller.FirewallGroup{{ID: shardID, Name: shardName, GroupType: "address-group"}}},
-		{name: "recreated with a new ID: adopted", wantID: "shard-id-2", wantActive: true,
+		{name: "recreated with a new ID: adopted", wantErr: true, wantID: "shard-id-2", wantActive: true,
 			listed: []controller.FirewallGroup{{ID: "shard-id-2", Name: shardName, GroupType: "address-group"}}},
 	}
 	for _, tt := range tests {

@@ -54,7 +54,11 @@ func (sm *ShardManager) forgetShardMetrics(shard *Shard) {
 // tail between PrunableTail and the group deletion. Such members are placed
 // again in the remaining shards, or in a new pending shard, and are written
 // to the controller by the next flush.
-func (sm *ShardManager) RemoveTail() error {
+func (sm *ShardManager) RemoveTail() error { return sm.removeDeleted("", -1) }
+
+// removeDeleted detaches the exact object deleted on UniFi. New pending
+// shards can have appeared while the DELETE was in flight.
+func (sm *ShardManager) removeDeleted(id string, index int) error {
 	sm.mu.Lock()
 	family := sm.fam
 	n := len(family.Shards)
@@ -62,7 +66,17 @@ func (sm *ShardManager) RemoveTail() error {
 		sm.mu.Unlock()
 		return nil
 	}
-	last := family.Shards[n-1]
+	pos := n - 1
+	if index >= 0 {
+		for pos >= 0 && (family.Shards[pos].Index != index || family.Shards[pos].ID != id) {
+			pos--
+		}
+		if pos < 0 {
+			sm.mu.Unlock()
+			return fmt.Errorf("deleted shard %d changed identity", index)
+		}
+	}
+	last := family.Shards[pos]
 	name, nameErr := sm.namer.GroupName(NameData{Family: Family(sm.ipv6), Index: last.Index, Site: sm.site})
 	stranded := last.IPs.Members()
 	for ip, owner := range family.ipOwner {
@@ -70,11 +84,13 @@ func (sm *ShardManager) RemoveTail() error {
 			delete(family.ipOwner, ip)
 		}
 	}
-	family.Shards = family.Shards[:n-1]
+	family.Shards = append(family.Shards[:pos], family.Shards[pos+1:]...)
 	sm.forgetShardMetrics(last)
 	for _, ip := range stranded {
 		sm.addIPLocked(ip)
 	}
+	sm.metricsStale = true
+	sm.updateMetricsLocked()
 	if len(stranded) > 0 {
 		sm.log.Warn().Str("site", sm.site).Int("shard", last.Index).Int("members", len(stranded)).
 			Msg("bans were added to a shard while it was pruned; placing them in other shards")
@@ -166,6 +182,8 @@ func (sm *ShardManager) Rebalance(ctx context.Context) int {
 		// Clear donor and mark as Draining (syncShard skips Draining shards).
 		donor.IPs.Replace(nil)
 		donor.State = ShardStateDraining
+		sm.revision++
+		sm.metricsStale = true
 
 		sm.log.Info().
 			Str("site", sm.site).

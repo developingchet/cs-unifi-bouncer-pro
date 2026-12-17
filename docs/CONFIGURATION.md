@@ -483,6 +483,7 @@ The database contains four bbolt buckets:
 | `groups` | Shard cache (UniFi ID, shard index, family, members) |
 | `policies` | Zone policy / legacy rule cache |
 | `events` | Ban audit trail ring buffer (see [Ban History](#ban-history)) |
+| `checkpoints` | Completed startup snapshot, stream pull, site write and feed success times, feed sizes and consecutive failures |
 
 The daemon holds an exclusive lock on `bouncer.db`. `status` works while it runs (see below), and `reconcile`, `ban` and `unban`, run inside its container, ask the running daemon to do the work through `HEALTH_ADDR`. `drain` always opens the file itself, so it needs the daemon stopped first.
 
@@ -490,17 +491,27 @@ The daemon holds an exclusive lock on `bouncer.db`. `status` works while it runs
 
 ## Ban History
 
-The bouncer keeps an audit trail of every ban, unban, and expiry event in the `events` bbolt bucket using a ring buffer.
+The `events` ring holds CrowdSec ban transitions and releases, manual bans and successful unbans, and janitor expiries. Feed refreshes and pruning do not emit per-address events. Use the feed checkpoint and import log for those changes. Recording history is best effort and an event alone does not confirm controller enforcement.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HISTORY_MAX_EVENTS` | `10000` | Maximum number of audit trail events retained in the ring buffer. Once the limit is reached, the oldest entry is dropped for each new entry written. `0` or a negative value uses the default. |
 
-Events are written after each successful ban (`action=ban`), unban (`action=unban`), and janitor expiry (`action=expire`). Each event records: action, origin, scenario, IP address, and timestamp.
+Each event records the action, available origin and scenario, address and time. The action is `ban`, `unban` or `expire`.
 
 ### Querying the audit trail
 
-The `status` subcommands read the database without changing it. While the daemon runs, run them inside its container (`docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status ...`): they then read a snapshot the daemon serves on `HEALTH_ADDR`. With the daemon stopped they open the database directly.
+With the daemon running, execute the CLI inside its container. The summary and address queries use the authenticated local `GET /status/query` endpoint. Full bans and history use a temporary snapshot. With the daemon stopped the CLI reads the database directly.
+
+`status --json` includes `AsOf`, `Live` and `Summary.Freshness`. `startup` is a completed durable startup snapshot, `stream` is the most recent successfully processed stream response, and `write:<site>` records a completed membership write. Idle sync ticks do not refresh site write times. Feed keys use opaque hashes. A zero time means no recorded success.
+
+`status ip 2001:db8::1 --json` shows the exact key followed by containing prefixes, sources and individual expiration times. A CIDR query finds its exact record and broader containing prefixes. `--limit` controls history for the exact canonical key only, from 1 to 200. `Pending` on a match describes local claim processing. A live site can report `pending`, `refused`, `disabled`, `absent` or `acknowledged` from the latest controller listing or successful write. Offline evidence is cached group membership with its saved timestamp. These observations cannot prove packet filtering or detect subsequent out-of-band edits.
+
+### Preview and recovery
+
+Run `reconcile --dry-run` to read the current CLI configuration, resolve auto-discovery and exclusions, and compare the controller with stored keys. It prints one JSON object per site in an array. `Add` and `Remove` contain addresses, `Create`, `Replace` and `Retire` identify policy or rule changes, and `Skipped` explains disabled families or failed reads. A failed site returns a nonzero exit. A locked database requires a local authenticated snapshot. No control POST or firewall write is sent. Username/password authentication can still require login. The preview is a point-in-time comparison. It does not simulate controller refusals, shard rebalancing, Cloudflare synchronization or a later stream update. Inspect removals carefully after volume loss.
+
+Dry-run ban and unban commands refuse handoff to a running daemon. With IPv6 enforcement disabled, automatic sources skip new IPv6 entries. Existing claims may still be removed or expire. Disabled addresses are excluded from the active enforcement path.
 
 ```bash
 # Show currently active bans (paginated, sortable)
@@ -542,9 +553,11 @@ A fetch that looks damaged never prunes. A feed with a country filter whose entr
 
 A feed may hold at most 250,000 entries and 16 MiB; a larger response fails the fetch and keeps the previous bans. Feed entries pass the same private-range, range-size and `BLOCK_WHITELIST` checks as CrowdSec decisions.
 
+Each feed stores its last successful import time and the number of distinct canonical entries before country filtering. Duplicate lines cannot hide a truncated response. Restarts preserve the shrink guard and the outage window. A failed claim batch stops pruning. Earlier successful batches may remain. A failed removal leaves the import incomplete and cannot advance the baseline. The next full fetch retries the work.
+
 Addresses are recorded and applied in batches of 500, so a large feed does not hold up CrowdSec decisions while it imports. Addresses the controller rejects stay recorded as pending and are retried by the next reconcile.
 
-Each feed, including the AbuseIPDB feed, has three Prometheus metrics labelled with its claim source (`source="blocklist:sha256:..."`, which the `blocklist: feed configured` startup log line pairs with the feed's host): `crowdsec_unifi_feed_entries` (entries the last applied fetch listed), `crowdsec_unifi_feed_last_success_timestamp_seconds` (last fetch applied in full) and `crowdsec_unifi_feed_fetch_errors_total` (failed fetches). Alert when the last success is older than a few refresh intervals, for example `time() - crowdsec_unifi_feed_last_success_timestamp_seconds > 3 * 86400` with the default 24h interval.
+Each feed, including the AbuseIPDB feed, has four Prometheus metrics labelled with its claim source (`source="blocklist:sha256:..."`, which the `blocklist: feed configured` startup log line pairs with the feed's host): `crowdsec_unifi_feed_entries` (entries the last applied fetch listed), `crowdsec_unifi_feed_last_success_timestamp_seconds` (last fetch applied in full), `crowdsec_unifi_feed_fetch_errors_total` (failed fetches) and `crowdsec_unifi_feed_consecutive_failures` (including partial imports). Alert when the last success is older than a few refresh intervals, for example `time() - crowdsec_unifi_feed_last_success_timestamp_seconds > 3 * 86400` with the default 24h interval.
 
 A feed may redirect up to three times. A redirect from `https://` to `http://` is refused, and so is a redirect to a different host on a private, loopback, link-local or other internal address: literal addresses are refused before the request, and host names when they resolve to one at connect time. A feed URL configured with an internal address directly is fetched as configured. With `HTTPS_PROXY` or `HTTP_PROXY` set, the proxy connects to the redirect target, so the bouncer resolves the target name itself first and refuses the redirect when the name resolves to an internal address or does not resolve at all. The proxy can still resolve the name differently; limit where the proxy itself may connect if that matters in your network.
 

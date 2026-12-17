@@ -101,6 +101,7 @@ func (sm *ShardManager) splitOversizedLocked() {
 // matching lists in zone mode, firewall groups otherwise.
 func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObjects, error) {
 	var api apiShardObjects
+	ids := map[string]string{}
 	if sm.mode == "zone" {
 		tmls, err := sm.ctrl.ListTrafficMatchingLists(ctx, sm.site)
 		if err != nil {
@@ -108,6 +109,13 @@ func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObject
 		}
 		api.tmls = make(map[string]controller.TrafficMatchingList, len(tmls))
 		for _, t := range tmls {
+			if old, ok := ids[t.ID]; ok && t.ID != "" {
+				return api, fmt.Errorf("duplicate controller ID for %q and %q", old, t.Name)
+			}
+			ids[t.ID] = t.Name
+			if _, dup := api.tmls[t.Name]; dup {
+				return api, fmt.Errorf("ambiguous list %q", t.Name)
+			}
 			api.tmls[t.Name] = t
 		}
 		return api, nil
@@ -118,6 +126,13 @@ func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObject
 	}
 	api.groups = make(map[string]controller.FirewallGroup, len(apiGroups))
 	for _, g := range apiGroups {
+		if old, ok := ids[g.ID]; ok && g.ID != "" {
+			return api, fmt.Errorf("duplicate controller ID for %q and %q", old, g.Name)
+		}
+		ids[g.ID] = g.Name
+		if _, dup := api.groups[g.Name]; dup {
+			return api, fmt.Errorf("ambiguous group %q", g.Name)
+		}
 		api.groups[g.Name] = g
 	}
 	return api, nil
@@ -182,6 +197,9 @@ func (sm *ShardManager) TakeUnknownObjects() []string {
 func (sm *ShardManager) addAPICandidates(api apiShardObjects, candidates map[string]struct{}) {
 	for name, tml := range api.tmls {
 		if tml.Type != "" && tml.Type != tmlTypeForFamily(sm.family) {
+			if _, match := sm.shardIndexForName(name); match {
+				candidates[name] = struct{}{}
+			}
 			continue
 		}
 		if prefix := sm.namer.GroupPrefix(); prefix != "" && !strings.HasPrefix(name, prefix) {
@@ -195,6 +213,9 @@ func (sm *ShardManager) addAPICandidates(api apiShardObjects, candidates map[str
 			groupType = "ipv6-address-group"
 		}
 		if group.GroupType != "" && group.GroupType != groupType {
+			if _, match := sm.shardIndexForName(name); match {
+				candidates[name] = struct{}{}
+			}
 			continue
 		}
 		if prefix := sm.namer.GroupPrefix(); prefix != "" && !strings.HasPrefix(name, prefix) {
@@ -281,6 +302,9 @@ func (sm *ShardManager) loadShardLocked(idx int, allGroups map[string]storage.Gr
 	}
 
 	var shard *Shard
+	if err := sm.validateObject(api, name); err != nil {
+		return nil, err
+	}
 	apiID, members := sm.apiShardMembers(api, name)
 
 	switch {
@@ -288,7 +312,7 @@ func (sm *ShardManager) loadShardLocked(idx int, allGroups map[string]storage.Gr
 		shard = &Shard{ID: apiID, Name: name, Index: idx, Family: Family(sm.ipv6), IPs: NewIPSet(), State: ShardStateActive}
 		if len(members) > 0 {
 			shard.IPs.Replace(members)
-			shard.IPs.MarkClean()
+			shard.IPs.CommitFlushed(members)
 			// A clean shard is not flushed again, so the count the controller
 			// holds is recorded here rather than after the next sync.
 			metrics.ShardIPCount.WithLabelValues(shard.Family, fmt.Sprintf("%d", idx), sm.site).Set(float64(len(members)))
@@ -359,4 +383,18 @@ func (sm *ShardManager) assignOwnersLocked() {
 				Msg("removed IPs already held by a lower-index shard during baseline load")
 		}
 	}
+}
+
+func (sm *ShardManager) validateObject(api apiShardObjects, name string) error {
+	want := "address-group"
+	if sm.ipv6 {
+		want = "ipv6-address-group"
+	}
+	if g, ok := api.groups[name]; ok && (g.ID == "" || g.GroupType != want) {
+		return fmt.Errorf("group %q missing ID or wrong type %q, expected %s", name, g.GroupType, want)
+	}
+	if t, ok := api.tmls[name]; ok && (t.ID == "" || t.Type != tmlTypeForFamily(sm.family)) {
+		return fmt.Errorf("list %q missing ID or wrong type %q for %s", name, t.Type, sm.family)
+	}
+	return nil
 }

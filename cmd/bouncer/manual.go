@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -30,7 +32,8 @@ const daemonReconcileTimeout = 31 * time.Minute
 // reconcileCmd runs a one-shot full reconcile, through the running bouncer
 // when there is one.
 func reconcileCmd() *cobra.Command {
-	return &cobra.Command{
+	var preview bool
+	cmd := &cobra.Command{
 		Use:   "reconcile",
 		Short: "Run a one-shot full reconcile and exit",
 		Long: `Reconcile every configured site's firewall objects with the ban database.
@@ -51,6 +54,9 @@ database is opened directly.`,
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 
+			if preview || cfg.DryRun {
+				return runPreview(ctx, cfg, log)
+			}
 			if daemonRunning(cfg.DataDir) {
 				ctx, cancel := context.WithTimeout(ctx, daemonReconcileTimeout)
 				defer cancel()
@@ -68,6 +74,9 @@ database is opened directly.`,
 			}
 			defer ctrl.Close()
 
+			if err := resolveSites(ctx, cfg, ctrl, log); err != nil {
+				return err
+			}
 			fwMgr, err := buildFWManager(cfg, ctrl, store, log, nil)
 			if err != nil {
 				return err
@@ -89,6 +98,8 @@ database is opened directly.`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&preview, "dry-run", false, "Preview membership and policy changes using read-only controller listings")
+	return cmd
 }
 
 // drainCmd removes all managed firewall objects from UniFi and cleans up bbolt.
@@ -140,12 +151,16 @@ Requires either --force or --dry-run for safety.`,
 		}
 		defer ctrl.Close()
 
+		if err := resolveSites(ctx, cfg, ctrl, log); err != nil {
+			return err
+		}
 		fwMgr, err := buildFWManager(cfg, ctrl, store, log, nil)
 		if err != nil {
 			return err
 		}
 
 		log.Info().Strs("sites", cfg.UnifiSites).Msg("loading firewall infrastructure state")
+		fmt.Printf("drain targets (dry_run=%v) %s\n", cfg.DryRun, strings.Join(cfg.UnifiSites, ", "))
 		if err := fwMgr.PrepareDrain(ctx, cfg.UnifiSites); err != nil {
 			return fmt.Errorf("prepare drain: %w", err)
 		}
@@ -228,6 +243,9 @@ func runManualBan(value string, dur time.Duration) error {
 	if err != nil {
 		return err
 	}
+	if !cfg.FirewallEnableIPv6 && decision.IsIPv6(ip) {
+		return fmt.Errorf("IPv6 enforcement is disabled")
+	}
 	if _, err := bouncer.ManualBanDuration(dur, cfg.BanTTL); err != nil {
 		return err
 	}
@@ -237,6 +255,9 @@ func runManualBan(value string, dur time.Duration) error {
 	defer cancel()
 
 	if daemonRunning(cfg.DataDir) {
+		if cfg.DryRun {
+			return fmt.Errorf("dry-run commands cannot be forwarded to the running daemon")
+		}
 		return banThroughDaemon(ctx, cfg.DataDir, ip, dur)
 	}
 	return withManualActions(ctx, cfg, log, func(actions *bouncer.ManualActions) error {
@@ -306,6 +327,9 @@ func runManualUnban(value string) error {
 	defer cancel()
 
 	if daemonRunning(cfg.DataDir) {
+		if cfg.DryRun {
+			return fmt.Errorf("dry-run commands cannot be forwarded to the running daemon")
+		}
 		err = unbanThroughDaemon(ctx, cfg.DataDir, ip)
 	} else {
 		err = withManualActions(ctx, cfg, log, func(actions *bouncer.ManualActions) error {
@@ -315,6 +339,10 @@ func runManualUnban(value string) error {
 			}
 			if res.SyncErr != nil {
 				return fmt.Errorf("unban of %s recorded, but %w; the bouncer writes it when it starts", res.IP, res.SyncErr)
+			}
+			if !res.Changed && !cfg.DryRun {
+				fmt.Printf("no ban recorded for %s\n", res.IP)
+				return nil
 			}
 			fmt.Println(unbanMessage(res.IP, len(cfg.UnifiSites), cfg.DryRun))
 			return nil
@@ -337,6 +365,10 @@ func unbanThroughDaemon(ctx context.Context, dataDir, ip string) error {
 		return fmt.Errorf("unban of %s recorded by the running bouncer, which retries writing it to UniFi: %s",
 			printable(resp.IP), printable(resp.SyncError))
 	}
+	if resp.Lifted != nil && !*resp.Lifted {
+		fmt.Printf("no ban recorded for %s\n", printable(resp.IP))
+		return nil
+	}
 	fmt.Println(unbanMessage(printable(resp.IP), resp.Sites, false))
 	return nil
 }
@@ -348,10 +380,10 @@ func reconcileThroughDaemon(ctx context.Context, dataDir string) error {
 		return err
 	}
 	elapsed := time.Duration(resp.ElapsedSeconds * float64(time.Second)).Round(time.Millisecond)
-	fmt.Printf("reconcile complete: added=%d removed=%d elapsed=%s\n", resp.Added, resp.Removed, elapsed)
 	if resp.Error != "" {
 		return fmt.Errorf("reconcile was partial: %s", printable(resp.Error))
 	}
+	fmt.Printf("reconcile complete: added=%d removed=%d elapsed=%s\n", resp.Added, resp.Removed, elapsed)
 	return nil
 }
 
@@ -382,14 +414,15 @@ func newManualActions(cfg *config.Config, claims *banstate.Manager, fwMgr firewa
 		return nil, fmt.Errorf("BLOCK_WHITELIST: %w", err)
 	}
 	return &bouncer.ManualActions{
-		Claims:    claims,
-		Firewall:  fwMgr,
-		History:   store,
-		Sites:     cfg.UnifiSites,
-		BanTTL:    cfg.BanTTL,
-		Whitelist: whitelist,
-		DryRun:    cfg.DryRun,
-		Log:       log,
+		Claims:       claims,
+		Firewall:     fwMgr,
+		History:      store,
+		Sites:        cfg.UnifiSites,
+		BanTTL:       cfg.BanTTL,
+		Whitelist:    whitelist,
+		IPv6Disabled: !cfg.FirewallEnableIPv6,
+		DryRun:       cfg.DryRun,
+		Log:          log,
 	}, nil
 }
 
@@ -418,6 +451,11 @@ func openManualSession(ctx context.Context, cfg *config.Config, log zerolog.Logg
 		_ = store.Close()
 		return nil, nil, nil, fmt.Errorf("init UniFi client: %w", err)
 	}
+	if err := resolveSites(ctx, cfg, ctrl, log); err != nil {
+		_ = ctrl.Close()
+		_ = store.Close()
+		return nil, nil, nil, err
+	}
 	fwMgr, err := buildFWManager(cfg, ctrl, store, log, nil)
 	if err == nil {
 		err = fwMgr.EnsureInfrastructure(ctx, cfg.UnifiSites)
@@ -428,4 +466,36 @@ func openManualSession(ctx context.Context, cfg *config.Config, log zerolog.Logg
 		return nil, nil, nil, fmt.Errorf("ensure infrastructure: %w", err)
 	}
 	return store, ctrl, fwMgr, nil
+}
+
+func runPreview(ctx context.Context, cfg *config.Config, log zerolog.Logger) error {
+	cfg.DryRun = true
+	ctrl, err := controller.NewClient(ctx, controllerConfig(cfg), log)
+	if err != nil {
+		return err
+	}
+	defer ctrl.Close()
+	if err := resolveSites(ctx, cfg, ctrl, log); err != nil {
+		return err
+	}
+	plan := func(store storage.Store) error {
+		fw, err := buildFWManager(cfg, ctrl, store, log, nil)
+		if err != nil {
+			return err
+		}
+		result, err := firewall.Preview(ctx, fw, cfg.UnifiSites)
+		if e := json.NewEncoder(os.Stdout).Encode(result); e != nil {
+			return e
+		}
+		return err
+	}
+	store, err := storage.NewDryRunStoreTimeout(cfg.DataDir, liveLockProbeTimeout)
+	if errors.Is(err, storage.ErrDatabaseLocked) {
+		return withSnapshotStore(cfg.DataDir, plan)
+	}
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	return plan(store)
 }

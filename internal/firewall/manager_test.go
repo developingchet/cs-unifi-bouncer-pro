@@ -93,7 +93,7 @@ func TestDrainDeletesGroupFromPreviousMode(t *testing.T) {
 	mgr, ctrl, _ := newTestManager(t, defaultManagerConfig())
 	impl := mgr.(*managerImpl)
 	impl.siteMode[testSite] = "zone"
-	ctrl.SetGroups(testSite, []controller.FirewallGroup{{ID: "legacy-group", Name: "crowdsec-block-v4-0"}})
+	ctrl.SetGroups(testSite, []controller.FirewallGroup{{ID: "legacy-group", Name: "crowdsec-block-v4-0", GroupType: "address-group"}})
 	// The real client reports a delete of an unknown ID as success, so the
 	// legacy group must be found by listing rather than by a failed TML delete.
 	objects, err := impl.listShardObjectIDs(ctx, testSite)
@@ -574,8 +574,8 @@ func TestSyncDirty_DoesNotDrainDonorBeforeTargetFlush(t *testing.T) {
 	cfg := defaultManagerConfig()
 	mgr, ctrl, store := newTestManager(t, cfg)
 	ctrl.SetGroups(testSite, []controller.FirewallGroup{
-		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupMembers: []string{"1.1.1.1"}},
-		{ID: "group-1", Name: "crowdsec-block-v4-1", GroupMembers: []string{"2.2.2.2"}},
+		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupType: "address-group", GroupMembers: []string{"1.1.1.1"}},
+		{ID: "group-1", Name: "crowdsec-block-v4-1", GroupType: "address-group", GroupMembers: []string{"2.2.2.2"}},
 	})
 	for _, ip := range []string{"1.1.1.1", "2.2.2.2"} {
 		if err := testutil.PutBan(store, ip, time.Time{}, false); err != nil {
@@ -611,8 +611,8 @@ func TestSyncDirty_DoesNotDrainDonorBeforeTargetFlush(t *testing.T) {
 func TestSyncDirty_RetriesFailedDonorPolicyDeletion(t *testing.T) {
 	mgr, ctrl, store := newTestManager(t, defaultManagerConfig())
 	ctrl.SetGroups(testSite, []controller.FirewallGroup{
-		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupMembers: []string{"1.1.1.1"}},
-		{ID: "group-1", Name: "crowdsec-block-v4-1", GroupMembers: []string{"2.2.2.2"}},
+		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupType: "address-group", GroupMembers: []string{"1.1.1.1"}},
+		{ID: "group-1", Name: "crowdsec-block-v4-1", GroupType: "address-group", GroupMembers: []string{"2.2.2.2"}},
 	})
 	for _, ip := range []string{"1.1.1.1", "2.2.2.2"} {
 		if err := testutil.PutBan(store, ip, time.Time{}, false); err != nil {

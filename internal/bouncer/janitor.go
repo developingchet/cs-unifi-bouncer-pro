@@ -36,27 +36,34 @@ func (j *Janitor) Run(ctx context.Context) error {
 }
 
 func (j *Janitor) tick(ctx context.Context) {
-	bans, err := j.store.BanList()
+	now := time.Now()
+	var requests []banstate.ReleaseRequest
+	err := storage.WalkBans(j.store, func(ip string, entry storage.BanEntry) {
+		if hasExpiredClaim(entry, now) {
+			requests = append(requests, banstate.ReleaseRequest{IP: ip})
+		}
+	})
 	if err != nil {
 		j.log.Warn().Err(err).Msg("janitor: failed to list bans")
 	} else {
-		now := time.Now()
-		for ip, entry := range bans {
-			if !hasExpiredClaim(entry, now) {
-				continue
-			}
-			removed, err := j.claims.Expire(ctx, ip)
+		for len(requests) > 0 && ctx.Err() == nil {
+			n := min(decisionBatchSize, len(requests))
+			removed, err := j.claims.ReleaseBatch(ctx, requests[:n], true)
 			if err != nil {
-				j.log.Warn().Err(err).Str("ip", ip).Msg("janitor: failed to expire ban")
-				continue
+				j.log.Warn().Err(err).Msg("janitor: expire batch failed")
 			}
-			if removed {
-				if err := j.store.RecordEvent(storage.EventEntry{
-					Action: "expire", Origin: "expired", IP: ip, RecordedAt: now,
-				}); err != nil {
-					j.log.Warn().Err(err).Str("ip", ip).Msg("janitor: failed to record expiry")
+			events := make([]storage.EventEntry, 0, n)
+			for i, gone := range removed {
+				if gone {
+					events = append(events, storage.EventEntry{Action: "expire", Origin: "expired", IP: requests[i].IP, RecordedAt: now})
 				}
 			}
+			if len(events) > 0 {
+				if err := j.store.RecordEvents(events); err != nil {
+					j.log.Warn().Err(err).Msg("janitor: record expiries failed")
+				}
+			}
+			requests = requests[n:]
 		}
 	}
 	if size, err := j.store.SizeBytes(); err == nil {

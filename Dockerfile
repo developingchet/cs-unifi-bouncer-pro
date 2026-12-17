@@ -2,7 +2,7 @@
 # Stage 1: Build
 # Use --platform=$BUILDPLATFORM so the builder always runs natively on the CI host (amd64).
 # TARGETARCH/TARGETOS/TARGETVARIANT are injected by BuildKit for cross-compilation via GOOS/GOARCH below.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 
@@ -11,7 +11,8 @@ RUN mkdir -p /data-init
 COPY go.mod go.sum ./
 RUN go mod download
 
-COPY . .
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETVARIANT

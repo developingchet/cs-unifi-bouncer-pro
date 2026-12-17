@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -55,7 +56,7 @@ func TestRepairInfrastructureDuringSyncs(t *testing.T) {
 						errs <- fmt.Errorf("ApplyBan: %w", err)
 						return
 					}
-					if err := mgr.SyncDirty(ctx, sites); err != nil {
+					if err := mgr.SyncDirty(ctx, sites); err != nil && !errors.Is(err, ErrSyncDeferred) {
 						errs <- fmt.Errorf("SyncDirty: %w", err)
 						return
 					}

@@ -48,10 +48,11 @@ func (m *managerImpl) reconcileWrites(ctx context.Context, site string, v4Mgr, v
 		missing += gone
 		extra += surplus
 	}
-	if m.writesPaused() != nil {
+	if len(errs) > 0 || m.writesPaused() != nil {
 		return missing, extra, errs
 	}
 
+	dirty := v4Mgr.countDirty() > 0 || (v6Mgr != nil && v6Mgr.countDirty() > 0)
 	flushed, flushErrs := m.flushReconciled(ctx, v4Mgr, v6Mgr)
 	errs = append(errs, flushErrs...)
 	if m.writesPaused() != nil {
@@ -84,6 +85,11 @@ func (m *managerImpl) reconcileWrites(ctx context.Context, site string, v4Mgr, v
 		if err := m.legacyMgr.EnsureRules(ctx, site, v4Mgr, v6Mgr); err != nil {
 			m.noteReadFailure(err)
 			errs = append(errs, fmt.Errorf("ensure legacy rules for site %s: %w", site, err))
+		}
+	}
+	if dirty && len(errs) == 0 && flushed {
+		if err := m.noteWrite(site); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return missing, extra, errs

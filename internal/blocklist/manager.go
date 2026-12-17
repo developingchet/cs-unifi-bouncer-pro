@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/metrics"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"io"
 	"net"
 	"net/http"
@@ -107,7 +109,9 @@ type Manager struct {
 	// lastSize is how many valid entries each feed listed, before country
 	// filtering, the last time it was applied in full. It is the baseline the
 	// shrink guard compares the next fetch with.
-	lastSize map[string]int
+	lastSize     map[string]int
+	checkpoints  map[string]storage.Checkpoint
+	IPv6Disabled bool
 
 	// minPrefixV4 and minPrefixV6 are the shortest prefix lengths accepted
 	// for a feed entry.
@@ -190,7 +194,6 @@ func (m *Manager) fetchAndApply(ctx context.Context) {
 			continue
 		}
 		recordFeedOutcome(feed, nil, false)
-		m.lastGood[feed.sourceKey()] = time.Now()
 	}
 }
 
@@ -230,8 +233,47 @@ func (m *Manager) keepClaims(feed Feed, partial bool) {
 // fetchFeed downloads one feed and claims its addresses. Feed URLs often
 // carry an access token, so logs use the host and claim sources are opaque.
 // The body is read line by line and filtered as it arrives, so a large
-// country-filtered list costs memory only for the entries it keeps.
-func (m *Manager) fetchFeed(ctx context.Context, feed Feed) error {
+// country-filtered list keeps only a compact fingerprint per distinct entry
+// for its pre-filter count, not the entries the filter rejects.
+func (m *Manager) fetchFeed(ctx context.Context, feed Feed) (result error) {
+	source := feed.sourceKey()
+	if !m.dryRun {
+		if m.checkpoints == nil {
+			cp, err := m.claims.Checkpoints()
+			if err != nil {
+				return fmt.Errorf("load feed checkpoints: %w", err)
+			}
+			m.checkpoints = cp
+			for _, f := range m.feeds {
+				k := f.sourceKey()
+				if c, ok := cp[k]; ok {
+					if !c.At.IsZero() {
+						m.lastGood[k] = c.At
+						metrics.FeedLastSuccess.WithLabelValues(k).Set(float64(c.At.Unix()))
+						m.lastSize[k] = c.Size
+					} else if !c.FailedSince.IsZero() {
+						m.lastGood[k] = c.FailedSince
+					}
+					if c.Failures > 0 {
+						metrics.FeedFailures.WithLabelValues(k).Set(float64(c.Failures))
+					}
+				}
+			}
+		}
+		defer func() {
+			if result == nil || ctx.Err() != nil {
+				return
+			}
+			c := m.checkpoints[source]
+			if c.Failures == 0 {
+				c.FailedSince = time.Now().UTC()
+			}
+			c.Failures++
+			metrics.FeedFailures.WithLabelValues(source).Set(float64(c.Failures))
+			m.checkpoints[source] = c
+			result = errors.Join(result, m.claims.SaveCheckpoint(source, c))
+		}()
+	}
 	url := feed.URL
 	display := logger.SafeHost(url)
 	limit := feed.maxBytes()
@@ -282,22 +324,24 @@ func (m *Manager) fetchFeed(ctx context.Context, feed Feed) error {
 		}
 		return nil
 	}
-	source := feed.sourceKey()
-	previous := m.previousSize(feed)
+	previous, err := m.previousSize(feed)
+	if err != nil {
+		return err
+	}
 	shrunk := m.shrunk(source, previous, scan.valid)
 	added := 0
 	if len(entries) > 0 {
 		expiresAt := time.Now().Add(m.interval * 2)
 		added, err = m.claims.ClaimMany(ctx, entries, source, expiresAt)
 		if err != nil {
-			m.log.Warn().Err(err).Str("url", display).Msg("blocklist: some bans could not be applied yet; reconcile will retry")
+			return fmt.Errorf("feed import incomplete, pruning skipped: %w", err)
 		}
 	}
 	removed := 0
 	if feed.Prune && !partial && !shrunk {
 		removed, err = m.claims.ReleaseSourceExcept(ctx, source, seen)
 		if err != nil {
-			m.log.Warn().Err(err).Str("url", display).Msg("blocklist: could not release bans the feed no longer lists")
+			return fmt.Errorf("feed pruning incomplete: %w", err)
 		}
 	}
 	event := m.log.Info().Str("url", display).Int("entries", len(entries)).Int("new", added).
@@ -317,6 +361,13 @@ func (m *Manager) fetchFeed(ctx context.Context, feed Feed) error {
 	if shrunk {
 		return fmt.Errorf("%w: feed lists %d entries, down from %d; previous bans kept", errPruningSkipped, scan.valid, previous)
 	}
+	c := storage.Checkpoint{At: time.Now().UTC(), Size: scan.valid}
+	if err := m.claims.SaveCheckpoint(source, c); err != nil {
+		return fmt.Errorf("record feed import: %w", err)
+	}
+	m.checkpoints[source] = c
+	metrics.FeedFailures.WithLabelValues(source).Set(0)
+	m.lastGood[source] = c.At
 	m.lastSize[source] = scan.valid
 	return nil
 }

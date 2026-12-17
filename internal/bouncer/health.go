@@ -31,6 +31,7 @@ type Health struct {
 	lapiHTTP *http.Client
 	log      zerolog.Logger
 	synced   atomic.Bool
+	degraded atomic.Bool
 
 	// now is the clock readiness caching uses; tests replace it.
 	now    func() time.Time
@@ -82,6 +83,8 @@ func (h *Health) EnableControl(actions *ManualActions, reconcileAllowed func() b
 
 // MarkSynced makes /readyz check its dependencies instead of reporting
 // "starting". Register it with Bouncer.OnStartupSynced.
+func (h *Health) MarkDegraded(pending bool) { h.degraded.Store(pending) }
+
 func (h *Health) MarkSynced() {
 	h.synced.Store(true)
 }
@@ -99,19 +102,24 @@ func (h *Health) Listen() (net.Listener, error) {
 // Serve answers on ln until ctx is cancelled. It closes ln.
 func (h *Health) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		Handler:           h.handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		_ = srv.Close()
-	}()
+	// Close the listener first. Shutdown then joins any in-flight handlers
+	// before the daemon saves records and closes storage.
+	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stop()
 
 	h.log.Info().Str("addr", ln.Addr().String()).Msg("health server started")
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err := srv.Serve(ln)
+	if shutdownErr := srv.Shutdown(context.Background()); shutdownErr != nil {
+		return shutdownErr
+	}
+	if err != nil && ctx.Err() == nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("health server: %w", err)
 	}
 	return nil
@@ -137,6 +145,10 @@ func (h *Health) handler() http.Handler {
 }
 
 func (h *Health) ready(w http.ResponseWriter, r *http.Request) {
+	if h.degraded.Load() {
+		http.Error(w, "controller writes pending", http.StatusServiceUnavailable)
+		return
+	}
 	if !h.synced.Load() {
 		http.Error(w, "starting", http.StatusServiceUnavailable)
 		return

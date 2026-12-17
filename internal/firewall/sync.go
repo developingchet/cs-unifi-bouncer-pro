@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"sync"
 	"time"
 
@@ -178,6 +179,8 @@ func (m *managerImpl) recordControllerSuccess() {
 
 // dirtyFamily pairs a family's ShardManager with its name (for log fields and
 // error messages) and records whether its shards were flushed cleanly.
+var ErrSyncDeferred = errors.New("controller writes queued for retry")
+
 type dirtyFamily struct {
 	name   string
 	sm     *ShardManager
@@ -209,7 +212,6 @@ func (m *managerImpl) SyncDirty(ctx context.Context, sites []string) error {
 	siteDirty := make(map[string]int, len(sites))
 	var totalDirty int
 	var syncErrors []error
-	deferred := false
 	for _, site := range sites {
 		v4, v6 := m.siteShardMgrs(site)
 		n := 0
@@ -227,7 +229,7 @@ func (m *managerImpl) SyncDirty(ctx context.Context, sites []string) error {
 	// Second pass: flush and emit a per-site Info summary when work was done.
 	for _, site := range sites {
 		if m.writesPaused() != nil {
-			deferred = true
+			syncErrors = append(syncErrors, ErrSyncDeferred)
 			break
 		}
 		v4, v6 := m.siteShardMgrs(site)
@@ -239,14 +241,19 @@ func (m *managerImpl) SyncDirty(ctx context.Context, sites []string) error {
 			// Reconcile flushes dirty shards itself, and anything it misses is
 			// flushed on the next tick, so this is routine rather than an error.
 			m.log.Debug().Str("site", site).Msg("SyncDirty: deferring site flush while reconcile runs")
-			deferred = true
+			syncErrors = append(syncErrors, fmt.Errorf("site %s: %w", site, ErrSyncDeferred))
 			continue
 		}
 		synced, errs := m.flushSite(ctx, site, v4, v6)
-		m.syncMu.Unlock()
+		if (!synced || v4 == nil || v4.outstanding() || (v6 != nil && v6.outstanding())) && len(errs) == 0 {
+			errs = append(errs, fmt.Errorf("site %s: %w", site, ErrSyncDeferred))
+		}
 		syncErrors = append(syncErrors, errs...)
 
-		if siteDirty[site] > 0 && synced {
+		if siteDirty[site] > 0 && synced && len(errs) == 0 {
+			if err := m.noteWrite(site); err != nil {
+				syncErrors = append(syncErrors, err)
+			}
 			v4Total := 0
 			v6Total := 0
 			if v4 != nil {
@@ -262,10 +269,21 @@ func (m *managerImpl) SyncDirty(ctx context.Context, sites []string) error {
 				Int("dirty_shards_flushed", siteDirty[site]).
 				Msg("firewall sync complete")
 		}
+		m.syncMu.Unlock()
 	}
 
+	remaining := 0
+	for _, site := range sites {
+		v4, v6 := m.siteShardMgrs(site)
+		for _, sm := range []*ShardManager{v4, v6} {
+			if sm != nil {
+				remaining += sm.countDirty()
+			}
+		}
+	}
+	metrics.DirtyShards.Set(float64(remaining))
 	syncErrors = m.settleProbe(ctx, syncErrors)
-	if len(syncErrors) == 0 && !deferred {
+	if len(syncErrors) == 0 {
 		metrics.LastSyncTimestamp.Set(float64(time.Now().Unix()))
 	}
 	return errors.Join(syncErrors...)
@@ -400,13 +418,14 @@ func (m *managerImpl) pruneEmptyTailShards(ctx context.Context, site string, v4,
 
 			// Delete backing shard object from UniFi.
 			if err := e.sm.DeleteShardObject(ctx, unifiID); err != nil {
+				e.sm.MarkUnprovisioned(shardIdx)
 				m.log.Error().Err(err).Str("site", site).Bool("ipv6", e.ipv6).Int("shard", shardIdx).
 					Msg("failed to delete pruned shard object")
 				break // stop pruning on error to avoid inconsistency
 			}
 
 			// Finalize: remove from in-memory + bbolt
-			if err := e.sm.RemoveTail(); err != nil {
+			if err := e.sm.removeDeleted(unifiID, shardIdx); err != nil {
 				m.log.Warn().Err(err).Msg("RemoveTail bbolt error")
 			}
 
@@ -414,4 +433,10 @@ func (m *managerImpl) pruneEmptyTailShards(ctx context.Context, site string, v4,
 				Msg("pruned empty shard and its firewall rule/policy")
 		}
 	}
+}
+
+func (m *managerImpl) noteWrite(site string) error {
+	now := time.Now().UTC()
+	metrics.SiteWrite.WithLabelValues(site).Set(float64(now.Unix()))
+	return m.store.SaveCheckpoint("write:"+site, storage.Checkpoint{At: now})
 }

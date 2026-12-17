@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crowdsecurity/crowdsec/pkg/models"
@@ -46,6 +48,9 @@ type Bouncer struct {
 	limiter       *rate.Limiter // nil when rate limiting is disabled
 	// onStartupSynced callbacks run once, in order, after the first decision batch is applied.
 	onStartupSynced []func()
+	startupDurable  atomic.Bool
+	startupOnce     sync.Once
+	OnDegraded      func(bool)
 }
 
 // OnStartupSynced registers fn to run once, after the first decision batch
@@ -75,7 +80,6 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 		filterCfg.BanTypes = cfg.BlockDecisionTypes
 	}
 
-	handler := makeJobHandler(store, claims, cfg, recorder, log)
 	resyncClient, err := lapihttp.NewClient(cfg.CrowdSecLAPIVerifyTLS, cfg.CrowdSecLAPICACert, resyncHTTPTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("configure LAPI resync client: %w", err)
@@ -95,11 +99,11 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 	}
 
 	b := &Bouncer{
-		cfg:       cfg,
-		ctrl:      ctrl,
-		store:     store,
-		fwMgr:     fwMgr,
-		handler:   handler,
+		cfg:   cfg,
+		ctrl:  ctrl,
+		store: store,
+		fwMgr: fwMgr,
+
 		filterCfg: filterCfg,
 		log:       log,
 		streamBnc: streamBnc,
@@ -107,6 +111,7 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 
 		lapiResyncHTTP: resyncClient,
 	}
+	b.handler = makeJobHandler(store, claims, cfg, recorder, log, &b.resyncDeleted)
 	if cfg.DecisionRateLimit > 0 {
 		b.limiter = rate.NewLimiter(rate.Limit(cfg.DecisionRateLimit), cfg.DecisionBurstSize)
 	}
@@ -167,11 +172,33 @@ func (b *Bouncer) runPeriodicSync(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := b.fwMgr.SyncDirty(ctx, b.cfg.UnifiSites); err != nil {
+			err := b.fwMgr.SyncDirty(ctx, b.cfg.UnifiSites)
+			if err == nil {
+				if b.OnDegraded != nil {
+					b.OnDegraded(false)
+				}
+				if b.startupDurable.Load() {
+					b.completeStartupSync()
+				}
+				continue
+			}
+			if !errors.Is(err, firewall.ErrSyncDeferred) {
+				if b.OnDegraded != nil {
+					b.OnDegraded(true)
+				}
 				b.log.Warn().Err(err).Msg("periodic SyncDirty failed")
 			}
 		}
 	}
+}
+
+func (b *Bouncer) completeStartupSync() {
+	b.startupOnce.Do(func() {
+		b.log.Info().Msg("startup stream batch synced to UniFi")
+		for _, fn := range b.onStartupSynced {
+			fn()
+		}
+	})
 }
 
 // processStream reads decisions from the CrowdSec LAPI and processes them directly.
@@ -179,49 +206,93 @@ func (b *Bouncer) runPeriodicSync(ctx context.Context) {
 // the UniFi API. The first flush is logged at Info as the startup sync boundary.
 func (b *Bouncer) processStream(ctx context.Context) error {
 	runErr := make(chan error, 1)
-	go func() { runErr <- b.streamBnc.Run(ctx) }()
-	return b.consumeStream(ctx, b.streamBnc.Stream, runErr)
+	child, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); runErr <- b.streamBnc.Run(child) }()
+	err := b.consumeStream(child, b.streamBnc.Stream, runErr)
+	cancel()
+	<-stopped
+	return err
 }
 
 // consumeStream applies decision blocks until ctx ends or the stream fails.
 func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.DecisionsStreamResponse, runErr <-chan error) error {
-	startupSynced := false
+	durable := false
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-runErr:
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-			return streamError(err)
+			return streamResult(ctx, err)
 		case decisions, ok := <-stream:
 			if !ok {
-				// Run closes the stream immediately before returning its error.
-				return streamError(<-runErr)
+				select {
+				case <-ctx.Done():
+					return nil
+				default:
+					// Run closes the stream immediately before returning its error.
+					return streamError(<-runErr)
+				}
+			}
+			if decisions == nil {
+				continue
+			}
+			if !durable && !b.cfg.DryRun {
+				if err := b.store.SaveCheckpoint(storage.StartupKey, storage.Checkpoint{}); err != nil {
+					return fmt.Errorf("begin startup snapshot: %w", err)
+				}
 			}
 			complete := b.handleDecisionBlock(ctx, decisions, "stream")
-			if err := b.fwMgr.SyncDirty(ctx, b.cfg.UnifiSites); err != nil {
-				b.log.Warn().Err(err).Msg("SyncDirty after decision block failed")
-			}
 			if !complete {
-				// Only shutdown cuts a block short. The startup callbacks
+				// A persistence failure or shutdown can cut a block short. The callbacks
 				// assume every active decision has been applied, so after a
 				// cut-short first block they wait for the next start.
 				if err := ctx.Err(); err == nil {
-					return fmt.Errorf("decision block cut short while the stream was still running")
+					return fmt.Errorf("decision block cut short while the stream was still running, restart required for full replay")
 				}
 				return nil
 			}
-			if !startupSynced {
-				startupSynced = true
-				b.log.Info().Msg("startup stream batch synced to UniFi")
-				for _, fn := range b.onStartupSynced {
-					fn()
+			if !durable {
+				if !b.cfg.DryRun {
+					if err := b.store.SaveCheckpoint(storage.StartupKey, storage.Checkpoint{At: time.Now().UTC()}); err != nil {
+						return fmt.Errorf("complete startup snapshot: %w", err)
+					}
+					metrics.StartupSnapshot.SetToCurrentTime()
+				}
+				durable = true
+				b.startupDurable.Store(true)
+			}
+			metrics.StreamPull.SetToCurrentTime()
+			if !b.cfg.DryRun {
+				if err := b.store.SaveCheckpoint("stream", storage.Checkpoint{At: time.Now().UTC()}); err != nil {
+					b.log.Warn().Err(err).Msg("save stream timestamp")
 				}
 			}
+			if err := b.fwMgr.SyncDirty(ctx, b.cfg.UnifiSites); err != nil {
+				if b.OnDegraded != nil {
+					b.OnDegraded(true)
+				}
+				b.log.Warn().Err(err).Msg("decision writes pending, retrying on next poll")
+				continue
+			}
+			if b.OnDegraded != nil {
+				b.OnDegraded(false)
+			}
+			b.completeStartupSync()
 		}
 	}
+}
+
+func streamResult(ctx context.Context, err error) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
+	}
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return streamError(err)
 }
 
 func streamError(err error) error {
@@ -241,7 +312,7 @@ const decisionBatchSize = 500
 // decisions_processed metric: "stream" for the LAPI stream, "resync" for the
 // periodic full pull. It reports false when ctx ended before every decision
 // of the block was admitted.
-func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string) bool {
+func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string) (complete bool) {
 	if decisions == nil {
 		b.log.Warn().Msg("ignoring empty CrowdSec decision block")
 		return true
@@ -251,7 +322,7 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 		// Decisions taken before a cancellation are still applied, as they
 		// were accepted from the stream; the work is in memory and the ban
 		// database only.
-		b.runJobs(context.WithoutCancel(ctx), batch)
+		complete = b.runJobs(context.WithoutCancel(ctx), batch) && complete
 	}()
 	for _, list := range []struct {
 		action    string
@@ -275,8 +346,11 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 			}
 			batch = append(batch, job)
 			if len(batch) == decisionBatchSize {
-				b.runJobs(ctx, batch)
+				ok := b.runJobs(ctx, batch)
 				batch = batch[:0]
+				if !ok {
+					return false
+				}
 			}
 		}
 	}
@@ -292,25 +366,31 @@ func (b *Bouncer) admit(ctx context.Context, batch *[]SyncJob) bool {
 		return true
 	}
 	if len(*batch) > 0 && b.limiter.Tokens() < 1 {
-		b.runJobs(ctx, *batch)
+		ok := b.runJobs(ctx, *batch)
 		*batch = (*batch)[:0]
+		if !ok {
+			return false
+		}
 	}
 	return b.limiter.Wait(ctx) == nil
 }
 
 // runJobs hands jobs to the job handler and logs the ones that failed.
-func (b *Bouncer) runJobs(ctx context.Context, jobs []SyncJob) {
+func (b *Bouncer) runJobs(ctx context.Context, jobs []SyncJob) bool {
+	ok := true
 	if len(jobs) == 0 {
-		return
+		return true
 	}
 	metrics.DecisionsInFlight.Add(float64(len(jobs)))
 	errs := b.handler(ctx, jobs)
 	metrics.DecisionsInFlight.Sub(float64(len(jobs)))
 	for i, err := range errs {
 		if err != nil {
+			ok = false
 			b.log.Error().Err(err).Str("ip", jobs[i].IP).Str("action", jobs[i].Action).Msg("failed to apply decision")
 		}
 	}
+	return ok
 }
 
 // decisionJob filters d and builds its job. It reports false for a decision
@@ -322,6 +402,9 @@ func (b *Bouncer) decisionJob(d *models.Decision, action, source string) (SyncJo
 	}
 	result := filter(d, b.filterCfg, b.log)
 	if !result.Passed {
+		return SyncJob{}, false
+	}
+	if action == "ban" && result.IPv6 && !b.cfg.FirewallEnableIPv6 {
 		return SyncJob{}, false
 	}
 	decisionID := decisionSource(d)
@@ -342,6 +425,7 @@ func (b *Bouncer) decisionJob(d *models.Decision, action, source string) (SyncJo
 	metrics.DecisionsProcessed.WithLabelValues(metricAction, source).Inc()
 
 	job := SyncJob{
+		Resync:   source == "resync",
 		Action:   action,
 		Source:   decisionID,
 		IP:       result.Value,

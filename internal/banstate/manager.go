@@ -14,7 +14,7 @@ import (
 
 // Manager serializes changes to ban ownership and their firewall transitions.
 type Manager struct {
-	mu     sync.Mutex
+	mu     sync.Locker
 	store  storage.Store
 	fw     firewall.Manager
 	sites  []string
@@ -22,7 +22,11 @@ type Manager struct {
 }
 
 func New(store storage.Store, fw firewall.Manager, sites []string, dryRun bool) *Manager {
-	return &Manager{store: store, fw: fw, sites: sites, dryRun: dryRun}
+	var lock sync.Locker = &sync.Mutex{}
+	if f, ok := fw.(interface{ ClaimLock() sync.Locker }); ok {
+		lock = f.ClaimLock()
+	}
+	return &Manager{mu: lock, store: store, fw: fw, sites: sites, dryRun: dryRun}
 }
 
 // claimsFor returns a copy of entry's claims that the caller may change.
@@ -174,4 +178,9 @@ func (m *Manager) apply(ctx context.Context, ip string, ipv6, ban bool) error {
 		}
 	}
 	return errors.Join(siteErrors...)
+}
+
+func (m *Manager) Checkpoints() (map[string]storage.Checkpoint, error) { return m.store.Checkpoints() }
+func (m *Manager) SaveCheckpoint(key string, c storage.Checkpoint) error {
+	return m.store.SaveCheckpoint(key, c)
 }

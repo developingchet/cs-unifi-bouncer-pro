@@ -1,5 +1,15 @@
 # Upgrading
 
+## From 2.4 to 2.5
+
+- Build from source with Go 1.27.5 or later. The image builder and CI use the patched toolchain. The service still runs as UID 65532.
+- Back up the data volume while stopped. The first writable open adds a `checkpoints` bucket. Existing ban, group, policy and event formats stay unchanged. After a rollback restore the matching backup before relying on stored freshness.
+- Keep the LAPI available during the first upgraded startup. A database without a completed startup checkpoint waits for a full decision response before automatic reconciliation. A failed import exits so the supervisor can restart the daemon and request a fresh snapshot. A pending controller write delays startup readiness and is retried.
+- Run `validate` before deployment. Rendered name conflicts across families, directions or zone pairs require distinct templates or zone names. Existing names are preserved. Check site exclusions with `reconcile --dry-run` before any explicit reconcile or drain.
+- When `FIREWALL_ENABLE_IPV6=false`, new IPv6 decisions and feed entries are ignored. Manual IPv6 bans fail. Existing claims remain until lifted or expired, and IPv6 unbans remain available.
+- Scripts should handle a nonzero result for queued writes, incomplete imports or failed cleanup. An unban with no matching record now reports that fact. `status ip` accepts a CIDR and limits exact event history to 1 through 200. Use a matching CLI and daemon for the new query endpoint.
+- Compose and Kubernetes examples allow 40 seconds to stop. If you raise `SHUTDOWN_GRACE_PERIOD`, raise the runtime stop timeout above it.
+
 ## Upgrading the controller to UniFi Network 11
 
 UniFi Network 11 moves every site to the zone-based firewall during the

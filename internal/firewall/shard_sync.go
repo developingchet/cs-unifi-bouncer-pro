@@ -58,6 +58,7 @@ func (sm *ShardManager) syncAllFamilies(ctx context.Context) error {
 			break
 		}
 	}
+	sm.refreshMetrics()
 	sm.saveShardRecordsIfDue()
 	return firstErr
 }
@@ -222,7 +223,7 @@ func (sm *ShardManager) handleSyncFailure(ctx context.Context, shard *Shard, put
 	var nf *controller.ErrNotFound
 	if errors.As(putErr, &nf) {
 		if handled := sm.handleShardNotFound(ctx, shard); handled {
-			return nil
+			return ErrSyncDeferred
 		}
 	}
 
@@ -260,6 +261,7 @@ func (sm *ShardManager) commitSyncedMembers(shard *Shard, sentMembers []string, 
 	if !created {
 		sm.mu.Lock()
 		shard.recordStale = true
+		sm.metricsStale = true
 		sm.mu.Unlock()
 		return
 	}
@@ -320,4 +322,18 @@ func (sm *ShardManager) MarkUnprovisioned(shardIdx int) {
 	}
 	shard.activationPending = true
 	sm.updateMetricsLocked()
+}
+
+func (sm *ShardManager) outstanding() bool {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	for _, s := range sm.fam.Shards {
+		if s.State == ShardStateDraining || (s.State == ShardStatePending && s.IPs.Len() == 0) {
+			continue
+		}
+		if s.activationPending || s.IPs.IsDirty() || s.State == ShardStatePending {
+			return true
+		}
+	}
+	return false
 }

@@ -173,7 +173,7 @@ func reloadZones(ctx context.Context, cfg *config.Config, fwMgr firewall.Manager
 			return
 		}
 	}
-	if err := zm.Reload(ctx, cfg.UnifiSites, newPairs); err != nil {
+	if err := zm.Reload(ctx, zm.ManagedSites(cfg.UnifiSites), newPairs); err != nil {
 		log.Warn().Err(err).Msg("SIGHUP: zone reload failed")
 		return
 	}

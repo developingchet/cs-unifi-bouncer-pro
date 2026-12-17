@@ -113,9 +113,9 @@ func TestListFirewallGroups(t *testing.T) {
 			wantCount: 5,
 		},
 		{
-			name: "malformed JSON item skipped",
+			name: "malformed item invalidates the listing",
 			// One well-formed item plus one that cannot be unmarshalled into apiGroup
-			// (a raw non-object scalar). The bad item is silently skipped.
+			// (a raw non-object scalar). The whole list must be rejected.
 			respItems: []interface{}{
 				apiGroup{ID: "g1", Name: "good", GroupType: "address-group"},
 			},
@@ -143,12 +143,8 @@ func TestListFirewallGroups(t *testing.T) {
 
 				c := newTestClient(srv.URL, "api-key")
 				groups, err := listFirewallGroups(context.Background(), c, site)
-				if err != nil {
-					t.Fatalf("expected no error, got: %v", err)
-				}
-				// The malformed item (42) is skipped; only the valid one is returned.
-				if len(groups) != 1 {
-					t.Errorf("expected 1 group (bad item skipped), got %d", len(groups))
+				if err == nil || groups != nil {
+					t.Fatalf("partial groups accepted: %v, %v", groups, err)
 				}
 				return
 			}
@@ -592,7 +588,7 @@ func TestGetSiteID_Resolution(t *testing.T) {
 		{
 			"site without an ID is never chosen",
 			[]interface{}{apiSiteV1{InternalReference: "broken", Name: "Broken"}},
-			"broken", "", "not found",
+			"broken", "", "invalid site",
 		},
 	}
 	for _, tt := range tests {
@@ -1308,7 +1304,7 @@ func TestListAllV1PagesBounds(t *testing.T) {
 	}
 }
 
-func TestListAllV1PagesStopsOnEmptyPage(t *testing.T) {
+func TestListAllV1PagesRejectsPrematureEmptyPage(t *testing.T) {
 	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -1322,11 +1318,8 @@ func TestListAllV1PagesStopsOnEmptyPage(t *testing.T) {
 	defer srv.Close()
 
 	got, err := listAllV1Pages(context.Background(), newTestClient(srv.URL, "key"), srv.URL+"/pages", "test-pages")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 2 || requests != 2 {
-		t.Errorf("got %d items in %d requests, want 2 items in 2 requests", len(got), requests)
+	if err == nil || got != nil || requests != 2 {
+		t.Fatalf("incomplete page returned %v, %v, requests=%d", got, err, requests)
 	}
 }
 
@@ -1674,5 +1667,24 @@ func TestPolicyWireUpdate_ExcludesID(t *testing.T) {
 	}
 	if _, ok := m["name"]; !ok {
 		t.Error("modelToV1PolicyUpdate must include 'name' field")
+	}
+}
+func TestDiscoveryRetriesAnEmptySiteList(t *testing.T) {
+	noSiteRetryDelay(t)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if requests.Add(1) == 1 {
+			_, _ = w.Write(makeV1Page())
+			return
+		}
+		_, _ = w.Write(makeV1Page(apiSiteV1{ID: testSiteUUID, InternalReference: "default", Name: "Default"}))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv.URL, "api-key")
+	got, err := discoverSites(context.Background(), c)
+	if err != nil || len(got) != 1 || got[0] != "default" || requests.Load() != 2 {
+		t.Fatalf("discovery returned %v, %v", got, err)
 	}
 }

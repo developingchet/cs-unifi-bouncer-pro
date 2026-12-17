@@ -56,7 +56,7 @@ func listSitesV1(ctx context.Context, c *unifiClient) ([]apiSiteV1, error) {
 		for _, raw := range data {
 			var s apiSiteV1
 			if err := json.Unmarshal(raw, &s); err != nil || s.ID == "" {
-				continue
+				return nil, fmt.Errorf("invalid site in controller listing")
 			}
 			sites = append(sites, s)
 		}
@@ -111,17 +111,12 @@ func discoverSites(ctx context.Context, c *unifiClient) ([]string, error) {
 	if c.cfg.APIKey == "" {
 		return discoverSitesWithSession(ctx, c)
 	}
-	endpointURL := c.networkURL("/integration/v1/sites")
-	data, err := listAllV1Pages(ctx, c, endpointURL, "list-sites")
+	entries, err := listSitesV1(ctx, c)
 	if err != nil {
-		return nil, fmt.Errorf("fetch integration v1 sites: %w", err)
+		return nil, err
 	}
 	var sites []string
-	for _, raw := range data {
-		var s apiSiteV1
-		if err := json.Unmarshal(raw, &s); err != nil {
-			continue
-		}
+	for _, s := range entries {
 		if s.InternalReference != "" {
 			sites = append(sites, s.InternalReference)
 		}
@@ -140,7 +135,7 @@ func discoverSitesWithSession(ctx context.Context, c *unifiClient) ([]string, er
 			Name string `json:"name"`
 		}
 		if err := json.Unmarshal(raw, &s); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid site: %w", err)
 		}
 		if s.Name != "" {
 			sites = append(sites, s.Name)
@@ -165,8 +160,8 @@ func listFirewallZones(ctx context.Context, c *unifiClient, siteID string) ([]Zo
 	zones := make([]Zone, 0, len(data))
 	for _, raw := range data {
 		var z apiFirewallZoneV1
-		if err := json.Unmarshal(raw, &z); err != nil {
-			continue
+		if err := json.Unmarshal(raw, &z); err != nil || z.ID == "" || z.Name == "" {
+			return nil, fmt.Errorf("invalid zone in controller listing")
 		}
 		zones = append(zones, Zone{ID: z.ID, Name: z.Name, NetworkIDs: z.NetworkIDs, Origin: z.Metadata.Origin})
 	}

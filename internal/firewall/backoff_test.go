@@ -48,7 +48,7 @@ func TestShardCreate_BacksOffAndReportsUnsyncedIPs(t *testing.T) {
 
 	// Within the backoff window no create is attempted.
 	calls := ctrl.Calls("CreateTrafficMatchingList")
-	if err := sm.FlushDirty(ctx); err != nil {
+	if err := sm.FlushDirty(ctx); !errors.Is(err, ErrSyncDeferred) {
 		t.Fatalf("FlushDirty during backoff: %v", err)
 	}
 	if got := ctrl.Calls("CreateTrafficMatchingList"); got != calls {
