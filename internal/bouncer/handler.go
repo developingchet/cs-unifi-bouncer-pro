@@ -21,6 +21,7 @@ type MetricsRecorder interface {
 }
 
 type SyncJob struct {
+	Resync           bool
 	Action           string
 	IP               string
 	IPv6             bool
@@ -55,12 +56,25 @@ func makeJobHandler(
 	cfg *config.Config,
 	recorder MetricsRecorder,
 	log zerolog.Logger,
+	guard ...*resyncDeletions,
 ) JobHandler {
 	a := &jobApplier{store: store, claims: claims, cfg: cfg, recorder: recorder, log: log}
-	return a.handle
+	if len(guard) == 0 {
+		return a.handle
+	}
+	return func(ctx context.Context, jobs []SyncJob) []error {
+		// Serialize the last tombstone check with stream releases, after rate limiting.
+		r := guard[0]
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return a.handleGuarded(ctx, jobs, r.deleted)
+	}
 }
 
 func (a *jobApplier) handle(ctx context.Context, jobs []SyncJob) []error {
+	return a.handleGuarded(ctx, jobs, nil)
+}
+func (a *jobApplier) handleGuarded(ctx context.Context, jobs []SyncJob, deleted map[string]struct{}) []error {
 	errs := make([]error, len(jobs))
 	if a.cfg.DryRun {
 		for i, job := range jobs {
@@ -70,19 +84,19 @@ func (a *jobApplier) handle(ctx context.Context, jobs []SyncJob) []error {
 		}
 		return errs
 	}
-	var events []storage.EventEntry
+	events := make([]storage.EventEntry, 0, len(jobs))
 	for start := 0; start < len(jobs); {
 		end := start + 1
 		if jobs[start].Action == "ban" {
 			for end < len(jobs) && jobs[end].Action == "ban" {
 				end++
 			}
-			events = a.applyBans(ctx, jobs[start:end], errs[start:end], events)
+			events = a.applyBans(ctx, jobs[start:end], errs[start:end], events, deleted)
 		} else {
-			var event *storage.EventEntry
-			if event, errs[start] = a.applyDelete(ctx, jobs[start]); event != nil {
-				events = append(events, *event)
+			for end < len(jobs) && jobs[end].Action == "delete" {
+				end++
 			}
+			events = a.applyDeletes(ctx, jobs[start:end], errs[start:end], events)
 		}
 		start = end
 	}
@@ -103,10 +117,15 @@ func checkAction(job SyncJob) error {
 
 // applyBans claims jobs, which are all bans, in one batch and appends the
 // history event of each ban that took effect.
-func (a *jobApplier) applyBans(ctx context.Context, jobs []SyncJob, errs []error, events []storage.EventEntry) []storage.EventEntry {
+func (a *jobApplier) applyBans(ctx context.Context, jobs []SyncJob, errs []error, events []storage.EventEntry, deleted map[string]struct{}) []storage.EventEntry {
 	claims := make([]banstate.Claim, 0, len(jobs))
 	index := make([]int, 0, len(jobs)) // claims[k] is jobs[index[k]]
 	for i, job := range jobs {
+		if job.Resync {
+			if _, gone := deleted[job.Source]; gone {
+				continue
+			}
+		}
 		if job.Source == "" {
 			errs[i] = errNoSource
 			continue
@@ -151,25 +170,33 @@ func (a *jobApplier) banExpiry(job SyncJob) time.Time {
 	return expiry
 }
 
-// applyDelete releases the claim of job. It returns the history event to
-// record when the address was unbanned.
-func (a *jobApplier) applyDelete(ctx context.Context, job SyncJob) (*storage.EventEntry, error) {
-	if err := checkAction(job); err != nil {
-		return nil, err
+// applyDeletes records events only for addresses that lost their last claim.
+func (a *jobApplier) applyDeletes(ctx context.Context, jobs []SyncJob, errs []error, events []storage.EventEntry) []storage.EventEntry {
+	requests := make([]banstate.ReleaseRequest, 0, len(jobs))
+	indices := make([]int, 0, len(jobs))
+	for i, job := range jobs {
+		if errs[i] = checkAction(job); errs[i] != nil {
+			continue
+		}
+		if job.Source == "" {
+			errs[i] = errNoSource
+			continue
+		}
+		requests = append(requests, banstate.ReleaseRequest{IP: job.IP, Source: job.Source})
+		indices = append(indices, i)
 	}
-	if job.Source == "" {
-		return nil, errNoSource
+	removed, err := a.claims.ReleaseBatch(ctx, requests, false)
+	for k, i := range indices {
+		if err != nil {
+			errs[i] = fmt.Errorf("apply unban: %w", err)
+		}
+		if removed[k] {
+			a.recorder.RecordDeletion()
+			a.log.Debug().Str("action", "delete").Str("ip", jobs[i].IP).Strs("sites", a.cfg.UnifiSites).Msg("job applied")
+			events = append(events, storage.EventEntry{Action: "unban", IP: jobs[i].IP, RecordedAt: time.Now()})
+		}
 	}
-	removed, err := a.claims.Release(ctx, job.IP, job.Source)
-	if err != nil {
-		return nil, fmt.Errorf("apply unban: %w", err)
-	}
-	if !removed {
-		return nil, nil
-	}
-	a.recorder.RecordDeletion()
-	a.log.Debug().Str("action", job.Action).Str("ip", job.IP).Strs("sites", a.cfg.UnifiSites).Msg("job applied")
-	return &storage.EventEntry{Action: "unban", IP: job.IP, RecordedAt: time.Now()}, nil
+	return events
 }
 
 func metricsHandler() http.Handler {

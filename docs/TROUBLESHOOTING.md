@@ -140,6 +140,10 @@ docker compose run --rm --no-deps cs-unifi-bouncer-pro validate
 
 ### `/readyz` returns `starting` for several minutes
 
+Check `status --json` for startup and stream timestamps. A fresh or upgraded database needs a full LAPI response. A 503 with `controller writes pending` means a stream flush failed or was deferred. Inspect `status sync --json` and `status ip <address>`. A later successful stream flush clears this state. Liveness stays independent.
+
+For a 30-second poll interval, consider alerting on `time() - crowdsec_unifi_stream_pull_timestamp_seconds > 180` after startup. Alert on `crowdsec_unifi_feed_consecutive_failures >= 3` or an import older than three refresh intervals. An idle site can have an old write timestamp even while healthy.
+
 **Symptom:** `docker ps` shows the container as `healthy`, but `curl http://localhost:8081/readyz` returns 503 with the body `starting`; a Kubernetes pod stays `0/1 Ready`.
 
 **Cause:** `/readyz` stays unready until the first decision batch from the LAPI has been processed. On a ban list of ~100k decisions that pull takes several minutes. Docker's `HEALTHCHECK` probes `/healthz`, which answers as soon as the health server starts, so the container is healthy meanwhile. `HEALTH_CHECK_LAPI=false` does not skip this wait.
@@ -391,7 +395,7 @@ The `stage` label on the metric identifies which step rejected the decision:
 
 Deletions are only checked by stages 1, 4 and 5, so a deletion still lifts a ban applied before `BLOCK_SCENARIO_EXCLUDE`, `CROWDSEC_ORIGINS` or `BLOCK_WHITELIST` was narrowed.
 
-With `FIREWALL_ENABLE_IPV6=false`, IPv6 decisions pass the filter but are ignored without a log line.
+With `FIREWALL_ENABLE_IPV6=false`, new automatic IPv6 bans are skipped, manual bans return an error and old claims can be lifted.
 
 ---
 

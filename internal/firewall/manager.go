@@ -141,7 +141,8 @@ type managerImpl struct {
 	// syncMu prevents concurrent SyncDirty executions (e.g. startup batch
 	// overlapping the first ticker fire). TryLock is used so a slow flush
 	// does not block the ticker goroutine — the tick is simply skipped.
-	syncMu sync.Mutex
+	syncMu  sync.Mutex
+	claimMu sync.Mutex
 
 	// bgCtx is the long-lived daemon context captured on first EnsureInfrastructure
 	// call. Activation callbacks use this instead of the transient ctx they receive,
@@ -154,6 +155,7 @@ type managerImpl struct {
 // LoadInfrastructure and RepairInfrastructure each run as one listing pass
 // (see controller.BeginPass).
 func NewManager(cfg ManagerConfig, ctrl controller.Controller, store storage.Store, namer *Namer, log zerolog.Logger) Manager {
+	cfg.ZoneCfg.IPv6Disabled = !cfg.EnableIPv6
 	ctrl = controller.WithListingPasses(ctrl)
 	legacyMgr := NewLegacyManager(cfg.LegacyCfg, namer, ctrl, store, log)
 	zoneMgr := NewZoneManager(cfg.ZoneCfg, namer, ctrl, store, log)
@@ -424,25 +426,10 @@ func (m *managerImpl) ApplyBan(ctx context.Context, site, ip string, ipv6 bool) 
 		return fmt.Errorf("no shard manager for site %s (ipv6=%v)", site, ipv6)
 	}
 
-	newShardIdx, err := sm.Add(ctx, ip)
-	if err != nil {
-		return err
-	}
-
-	if newShardIdx >= 0 {
-		// New shard was allocated, but may still be Pending (not yet in UniFi).
-		// Check if the shard has a valid group ID (Active), otherwise infrastructure
-		// will be provisioned by the activation callback when the shard is flushed.
-		if sm.GroupIDAt(newShardIdx) != "" {
-			// Shard is Active: provision its firewall rule/policy immediately
-			if err2 := m.ensureNewShardInfrastructure(ctx, site, ipv6, newShardIdx, sm); err2 != nil {
-				m.log.Error().Err(err2).Str("site", site).Bool("ipv6", ipv6).Int("shard", newShardIdx).
-					Msg("failed to provision new shard rule/policy")
-			}
-		}
-	}
-
-	return nil
+	// Provisioning belongs to the flush. Another worker could create this
+	// shard immediately after Add and must remain the only provisioner.
+	_, err := sm.Add(ctx, ip)
+	return err
 }
 
 // ApplyUnban removes an IP from its shard and schedules a batch flush.
@@ -656,3 +643,7 @@ func (m *managerImpl) updateActiveBansMetric(sites []string) {
 		}
 	}
 }
+
+// ClaimLock serializes local database and shard transitions with the final
+// reconcile diff. No controller I/O is performed under this lock.
+func (m *managerImpl) ClaimLock() sync.Locker { return &m.claimMu }

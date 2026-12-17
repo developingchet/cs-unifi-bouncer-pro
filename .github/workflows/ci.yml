@@ -125,43 +125,5 @@ jobs:
           ignore-unfixed: true
           version: v0.76.2
 
-      - name: Run bouncer version under seccomp profile
-        run: |
-          docker run --rm \
-            --security-opt "seccomp:./security/seccomp-unifi.json" \
-            --security-opt no-new-privileges:true \
-            --cap-drop ALL \
-            cs-unifi-bouncer-test:ci \
-            version
-
-      - name: Test seccomp profile allows storage open
-        run: |
-          DATA_DIR=$(mktemp -d)
-          chmod 777 "$DATA_DIR"
-          set +e
-          OUTPUT=$(docker run --rm \
-            --security-opt "seccomp:./security/seccomp-unifi.json" \
-            --security-opt no-new-privileges:true \
-            --cap-drop ALL \
-            -v "$DATA_DIR":/data \
-            -e DRY_RUN=false \
-            -e CROWDSEC_LAPI_KEY=test \
-            -e UNIFI_URL=https://192.0.2.1 \
-            -e UNIFI_API_KEY=test \
-            -e UNIFI_HTTP_TIMEOUT=5s \
-            cs-unifi-bouncer-test:ci reconcile 2>&1)
-          EXIT=$?
-          set -e
-          echo "$OUTPUT"
-          # reconcile will fail to connect (expected) but must not fail with EPERM
-          # A seccomp violation exits 159 (SIGSYS); connection failure exits 1.
-          if [ "$EXIT" -eq 159 ] || echo "$OUTPUT" | grep -Eiq 'operation not permitted|seccomp'; then
-            echo "FAIL: seccomp blocked a required syscall (exit 159 = SIGSYS)"
-            exit 1
-          fi
-          if [ "$EXIT" -ne 1 ]; then
-            echo "FAIL: expected controller connection failure (exit 1), got $EXIT"
-            exit 1
-          fi
-          test -s "$DATA_DIR/bouncer.db"
-          echo "OK: storage opened and controller connection failed as expected"
+      - name: Check version and storage under seccomp
+        run: bash scripts/test-seccomp.sh cs-unifi-bouncer-test:ci

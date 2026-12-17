@@ -245,8 +245,10 @@ func (m *Manager) syncSite(ctx context.Context, site string, ipv4, ipv6 []string
 	if err != nil {
 		return errors.Join(append(orderErrs, fmt.Errorf("list zone policies for site %s: %w", site, err))...)
 	}
-	m.sweepOrphanPolicies(ctx, site, current, managedPolicyIDs)
-	m.sweepOrphanTMLs(ctx, site, expectedTMLNames)
+	if err := m.sweepOrphanPolicies(ctx, site, current, managedPolicyIDs); err != nil {
+		return errors.Join(append(orderErrs, err)...)
+	}
+	orderErrs = append(orderErrs, m.sweepOrphanTMLs(ctx, site, expectedTMLNames))
 	if m.noIPv6 {
 		if err := m.removeIPv6List(ctx, site); err != nil {
 			orderErrs = append(orderErrs, err)
@@ -279,7 +281,9 @@ func (m *Manager) removeIPv6List(ctx context.Context, site string) error {
 // declared in CLOUDFLARE_ZONE_PAIRS. managedIDs are the forward policies just
 // ensured.
 func (m *Manager) sweepOrphanPolicies(ctx context.Context, site string, existing []controller.ZonePolicy,
-	managedIDs map[string]bool) {
+	managedIDs map[string]bool) error {
+	var errs []error
+	deleted := map[string]bool{}
 	deletable := deletableWhitelistPolicies(existing)
 	for _, p := range existing {
 		// Keep only the exact IDs just ensured. ID-based tracking handles
@@ -288,12 +292,26 @@ func (m *Manager) sweepOrphanPolicies(ctx context.Context, site string, existing
 			continue
 		}
 		if err := m.ctrl.DeleteZonePolicy(ctx, site, p.ID); err != nil {
+			errs = append(errs, fmt.Errorf("delete orphaned policy %s: %w", p.Name, err))
 			m.log.Warn().Err(err).Str("policy", p.Name).Msg("failed to delete orphaned whitelist policy")
 		} else {
+			deleted[p.ID] = true
 			m.log.Info().Str("policy", p.Name).Str("site", site).
 				Msg("deleted orphaned Cloudflare whitelist policy (zone pair removed from config)")
 		}
 	}
+	if len(deleted) > 0 {
+		objects, err := m.ctrl.ListZonePolicies(controller.FreshListing(ctx), site)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		for _, o := range objects {
+			if deleted[o.ID] {
+				errs = append(errs, fmt.Errorf("orphan %q remains after delete", o.Name))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // deletableWhitelistPolicies returns the IDs of the listed whitelist policies
@@ -324,11 +342,13 @@ func deletableWhitelistPolicies(policies []controller.ZonePolicy) map[string]boo
 // sweepOrphanTMLs deletes per-pair filter TMLs (srcports, dstports, dstips)
 // whose name is not in expected. The shared Cloudflare IP TMLs are never
 // touched here.
-func (m *Manager) sweepOrphanTMLs(ctx context.Context, site string, expected map[string]bool) {
+func (m *Manager) sweepOrphanTMLs(ctx context.Context, site string, expected map[string]bool) error {
+	var errs []error
+	deleted := map[string]bool{}
 	allTMLs, err := m.ctrl.ListTrafficMatchingLists(ctx, site)
 	if err != nil {
 		m.log.Warn().Err(err).Str("site", site).Msg("failed to list TMLs for orphan sweep")
-		return
+		return err
 	}
 	for _, t := range allTMLs {
 		if !strings.HasPrefix(t.Name, whitelistPrefix) {
@@ -341,12 +361,26 @@ func (m *Manager) sweepOrphanTMLs(ctx context.Context, site string, expected map
 			continue
 		}
 		if err := m.ctrl.DeleteTrafficMatchingList(ctx, site, t.ID); err != nil {
+			errs = append(errs, fmt.Errorf("delete orphaned list %s: %w", t.Name, err))
 			m.log.Warn().Err(err).Str("tml", t.Name).Msg("failed to delete orphaned whitelist port TML")
 		} else {
+			deleted[t.ID] = true
 			m.log.Info().Str("tml", t.Name).Str("site", site).
 				Msg("deleted orphaned Cloudflare whitelist port TML (zone pair removed from config)")
 		}
 	}
+	if len(deleted) > 0 {
+		objects, err := m.ctrl.ListTrafficMatchingLists(controller.FreshListing(ctx), site)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		for _, o := range objects {
+			if deleted[o.ID] {
+				errs = append(errs, fmt.Errorf("orphan %q remains after delete", o.Name))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // splitByFamily splits a slice of IPs/CIDRs into IPv4 and IPv6 buckets.

@@ -81,7 +81,7 @@ func TestReconcileReadsBanDatabaseOnce(t *testing.T) {
 	if result.Added < 6 || result.Removed < 1 {
 		t.Errorf("added, removed = %d, %d; want at least 6 (site-a and site-c) and 1", result.Added, result.Removed)
 	}
-	for method, want := range map[string]int{"BanList": 1, "BanExists": 0, "BanKeys": 2} {
+	for method, want := range map[string]int{"BanList": 0, "BanExists": 0, "BanKeys": 3} {
 		if got := store.Calls(method); got != want {
 			t.Errorf("%s calls = %d, want %d", method, got, want)
 		}

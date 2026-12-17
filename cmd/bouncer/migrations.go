@@ -62,3 +62,45 @@ func configuredFeeds(cfg *config.Config) []blocklist.Feed {
 	}
 	return feeds
 }
+
+// migrationStore exists only during single-threaded startup. The migration
+// passes share one decoded view, updated after each durable change.
+type migrationStore struct {
+	storage.Store
+	bans map[string]storage.BanEntry
+}
+
+func (m *migrationStore) BanList() (map[string]storage.BanEntry, error) {
+	if m.bans == nil {
+		bans, err := m.Store.BanList()
+		if err != nil {
+			return nil, err
+		}
+		if bans == nil {
+			bans = make(map[string]storage.BanEntry)
+		}
+		m.bans = bans
+	}
+	return m.bans, nil
+}
+func (m *migrationStore) BanPutMany(entries map[string]storage.BanEntry) error {
+	if m.bans == nil {
+		if _, err := m.BanList(); err != nil {
+			return err
+		}
+	}
+	if err := m.Store.BanPutMany(entries); err != nil {
+		return err
+	}
+	for ip, e := range entries {
+		m.bans[ip] = e
+	}
+	return nil
+}
+func (m *migrationStore) BanDelete(ip string) error {
+	if err := m.Store.BanDelete(ip); err != nil {
+		return err
+	}
+	delete(m.bans, ip)
+	return nil
+}

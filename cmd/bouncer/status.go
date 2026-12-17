@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"io"
-	"net"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
+	"strconv"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -29,8 +34,7 @@ func statusCmd() *cobra.Command {
 		Short: "Print a read-only summary of bbolt state (no UniFi or LAPI calls)",
 		Long: `Print ban counts, shard groups, and firewall policies stored in bbolt.
 Opens the database in read-only mode. While the bouncer runs, its database is
-locked; run status inside the bouncer's container (docker exec) and it reads a
-snapshot from the bouncer's health server instead.`,
+locked. Run status inside the container to query its health server.`,
 	}
 
 	defaultDataDir := os.Getenv("DATA_DIR")
@@ -42,8 +46,10 @@ snapshot from the bouncer's health server instead.`,
 	cmd.PersistentFlags().StringVar(&dataDir, "data-dir", defaultDataDir,
 		"Path to the data directory containing bouncer.db (env: DATA_DIR)")
 
+	var jsonOut bool
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Print JSON")
 	cmd.RunE = func(*cobra.Command, []string) error {
-		return withReadOnlyStore(dataDir, printStatusSummary)
+		return showStatus(dataDir, "", 50, jsonOut)
 	}
 	cmd.AddCommand(statusBansCmd(&dataDir), statusIPCmd(&dataDir), statusHistoryCmd(&dataDir), statusSyncCmd(&dataDir))
 	return cmd
@@ -55,7 +61,7 @@ snapshot from the bouncer's health server instead.`,
 // (docker exec) or network namespace.
 func withReadOnlyStore(dataDir string, fn func(storage.Store) error) error {
 	bouncer.RemoveStaleSnapshots(dataDir, zerolog.Nop())
-	store, err := storage.NewBboltStoreReadOnly(dataDir)
+	store, err := storage.NewBboltStoreReadOnlyTimeout(dataDir, liveLockProbeTimeout)
 	if errors.Is(err, storage.ErrDatabaseLocked) {
 		return withSnapshotStore(dataDir, fn)
 	}
@@ -145,52 +151,54 @@ func formatTime(t time.Time, zero string) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func printStatusSummary(store storage.Store) error {
-	banList, err := store.BanList()
+func showStatus(dir, ip string, limit int, jsonOut bool) error {
+	var report bouncer.StatusReport
+	store, err := storage.NewBboltStoreReadOnlyTimeout(dir, liveLockProbeTimeout)
+	if errors.Is(err, storage.ErrDatabaseLocked) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		path := bouncer.StatusPath + "?ip=" + url.QueryEscape(ip) + "&limit=" + strconv.Itoa(limit)
+		err = callControl(ctx, dir, http.MethodGet, path, nil, &report)
+	} else if err == nil {
+		defer store.Close()
+		report, err = bouncer.ReadStatus(store, ip, limit, nil)
+	}
 	if err != nil {
-		return fmt.Errorf("list bans: %w", err)
+		return err
 	}
-	groups, err := store.ListGroups()
-	if err != nil {
-		return fmt.Errorf("list groups: %w", err)
+	if jsonOut {
+		return json.NewEncoder(os.Stdout).Encode(report)
 	}
-	policies, err := store.ListPolicies()
-	if err != nil {
-		return fmt.Errorf("list policies: %w", err)
-	}
-	sizeBytes, err := store.SizeBytes()
-	if err != nil {
-		return fmt.Errorf("db size: %w", err)
-	}
-
-	now := time.Now()
-	var activeBans, expiredBans int
-	for _, entry := range banList {
-		if isExpired(entry, now) {
-			expiredBans++
-		} else {
-			activeBans++
-		}
-	}
-	var lastGroupUpdate time.Time
-	for _, rec := range groups {
-		if rec.UpdatedAt.After(lastGroupUpdate) {
-			lastGroupUpdate = rec.UpdatedAt
-		}
-	}
-
 	w := newTable()
 	fmt.Fprintln(w, "FIELD\tVALUE")
-	fmt.Fprintf(w, "bans_active\t%d\n", activeBans)
-	fmt.Fprintf(w, "bans_expired\t%d\n", expiredBans)
-	fmt.Fprintf(w, "groups\t%d\n", len(groups))
-	fmt.Fprintf(w, "policies\t%d\n", len(policies))
-	fmt.Fprintf(w, "db_size_bytes\t%d\n", sizeBytes)
-	fmt.Fprintf(w, "last_group_update\t%s\n", formatTime(lastGroupUpdate, "-"))
+	fmt.Fprintf(w, "read_at\t%s\nlive\t%v\n", formatTime(report.AsOf, "-"), report.Live)
+	if s := report.Summary; s != nil {
+		fmt.Fprintf(w, "bans_active\t%d\nbans_expired\t%d\nbans_pending\t%d\ngroups\t%d\npolicies\t%d\ndb_size_bytes\t%d\nlast_group_update\t%s\n", s.Active, s.Expired, s.Pending, s.Groups, s.Policies, s.Bytes, formatTime(s.LastGroupUpdate, "-"))
+		for _, k := range slices.Sorted(maps.Keys(s.Freshness)) {
+			cp := s.Freshness[k]
+			fmt.Fprintf(w, "%s\t%s failures=%d\n", printable(k), formatTime(cp.At, "never"), cp.Failures)
+		}
+	} else {
+		fmt.Fprintf(w, "ip\t%s\n", ip)
+		if len(report.Matches) == 0 {
+			fmt.Fprintln(w, "status\tnot banned")
+		}
+		for _, m := range report.Matches {
+			fmt.Fprintf(w, "%s\t%s\nrecorded_at\t%s\nexpires_at\t%s\nexpired\t%v\npending\t%v\n", m.Kind, printable(m.Key), formatTime(m.RecordedAt, "-"), formatTime(m.ExpiresAt, "never"), !m.ExpiresAt.IsZero() && !m.ExpiresAt.After(report.AsOf), m.Pending)
+			for _, src := range slices.Sorted(maps.Keys(m.Sources)) {
+				fmt.Fprintf(w, "source\t%s expires %s\n", printable(src), formatTime(m.Sources[src], "never"))
+			}
+			for _, site := range slices.Sorted(maps.Keys(m.Sites)) {
+				fmt.Fprintf(w, "site\t%s %s\n", printable(site), printable(m.Sites[site]))
+			}
+		}
+		for _, e := range report.Events {
+			fmt.Fprintf(w, "%s\t%s %s %s\n", formatTime(e.RecordedAt, "-"), printable(e.Action), printable(e.Origin), printable(e.Scenario))
+		}
+	}
 	return w.Flush()
 }
 
-// banFilter selects the rows `status bans` prints.
 type banFilter struct {
 	top      int
 	sortBy   string
@@ -259,59 +267,19 @@ func statusBansCmd(dataDir *string) *cobra.Command {
 	return cmd
 }
 
-func statusIPCmd(dataDir *string) *cobra.Command {
+func statusIPCmd(dir *string) *cobra.Command {
 	var limit int
-	cmd := &cobra.Command{
-		Use:   "ip <IP>",
-		Short: "Show ban details and event history for a specific IP",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			ip := args[0]
-			if net.ParseIP(ip) == nil {
-				return fmt.Errorf("%q is not a valid IP address", ip)
-			}
-			return withReadOnlyStore(*dataDir, func(store storage.Store) error {
-				entry, err := store.BanGet(ip)
-				if err != nil {
-					return fmt.Errorf("get ban: %w", err)
-				}
-				if err := printBan(newTable(), ip, entry); err != nil {
-					return err
-				}
-				events, err := store.ListEventsForIP(ip, limit)
-				if err != nil {
-					return fmt.Errorf("list events for IP: %w", err)
-				}
-				if len(events) == 0 {
-					return nil
-				}
-				fmt.Println()
-				w := newTable()
-				fmt.Fprintln(w, "TIME\tACTION\tORIGIN\tSCENARIO")
-				for _, e := range events {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", formatTime(e.RecordedAt, "-"), printable(e.Action), printable(e.Origin), printable(e.Scenario))
-				}
-				return w.Flush()
-			})
-		},
-	}
-	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of history events to show")
+	var jsonOut bool
+	cmd := &cobra.Command{Use: "ip <IP-or-CIDR>", Short: "Explain exact and covering bans, site placement and history", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, args []string) error {
+		ip, _, err := decision.ParseAndSanitize(args[0])
+		if err != nil {
+			return err
+		}
+		return showStatus(*dir, ip, limit, jsonOut)
+	}}
+	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum exact history events (1 to 200)")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Print JSON")
 	return cmd
-}
-
-func printBan(w *tabwriter.Writer, ip string, entry *storage.BanEntry) error {
-	if entry == nil {
-		fmt.Fprintf(w, "ip\t%s\n", printable(ip))
-		fmt.Fprintf(w, "status\tnot banned\n")
-		return w.Flush()
-	}
-	fmt.Fprintln(w, "FIELD\tVALUE")
-	fmt.Fprintf(w, "ip\t%s\n", printable(ip))
-	fmt.Fprintf(w, "ipv6\t%v\n", entry.IPv6)
-	fmt.Fprintf(w, "recorded_at\t%s\n", formatTime(entry.RecordedAt, "-"))
-	fmt.Fprintf(w, "expires_at\t%s\n", formatTime(entry.ExpiresAt, "never"))
-	fmt.Fprintf(w, "expired\t%v\n", isExpired(*entry, time.Now()))
-	return w.Flush()
 }
 
 func statusHistoryCmd(dataDir *string) *cobra.Command {

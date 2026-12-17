@@ -3,6 +3,7 @@ package blocklist
 import (
 	"bufio"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"time"
 
@@ -34,10 +35,13 @@ type feedScan struct {
 }
 
 // scanFeed reads a feed line by line and keeps the entries that pass the
-// country filter and the range guards. The body is filtered as it arrives, so
-// a large country-filtered list costs memory only for the entries it keeps.
+// country filter and the range guards. A compact fingerprint set counts
+// distinct valid addresses before country filtering so duplicate lines cannot
+// defeat the shrink guard without retaining every rejected entry.
 func (m *Manager) scanFeed(body io.Reader, feed Feed) (feedScan, error) {
 	scan := feedScan{seen: make(map[string]struct{})}
+	rawSeen := map[uint64]struct{}{}
+	seed := maphash.MakeSeed()
 	scanner := bufio.NewScanner(body)
 	for scanner.Scan() {
 		raw := scanner.Text()
@@ -51,12 +55,21 @@ func (m *Manager) scanFeed(body io.Reader, feed Feed) (feedScan, error) {
 			scan.invalid++
 			continue
 		}
-		scan.valid++
+		rawSeen[maphash.String(seed, ip)] = struct{}{}
+		scan.valid = len(rawSeen)
+		if !feed.filtered() && scan.valid > maxFeedEntries {
+			return scan, fmt.Errorf("blocklist exceeds %d unique entries", maxFeedEntries)
+		}
 		if country := feedLineCountry(raw); feed.filtered() && !feed.allows(country) {
 			scan.filtered++
 			if country == "" {
 				scan.untagged++
 			}
+			continue
+		}
+		if ipv6 && m.IPv6Disabled {
+			scan.seen[ip] = struct{}{}
+			scan.skipped++
 			continue
 		}
 		if m.unbannable(ip, ipv6) {
@@ -94,31 +107,18 @@ func noMatchError(feed Feed, scan feedScan) error {
 	return fmt.Errorf("country filter matched none of the %d entries; previous bans kept", scan.filtered)
 }
 
-// previousSize returns how many entries the feed listed when it was last
-// applied in full. After a restart there is no such record, so an unfiltered
-// feed falls back to the bans it left behind; a filtered feed has none, as
-// its bans only count the entries the filter kept.
-func (m *Manager) previousSize(feed Feed) int {
+// previousSize returns the distinct pre-filter entry count from the feed's
+// last complete import. Older databases without a stored checkpoint fall back
+// to the active claim count as a lower bound.
+func (m *Manager) previousSize(feed Feed) (int, error) {
 	source := feed.sourceKey()
 	if n, ok := m.lastSize[source]; ok {
-		return n
+		return n, nil
 	}
-	if feed.filtered() {
-		return 0
-	}
-	n, err := m.claims.CountSource(source)
-	if err != nil {
-		m.log.Warn().Err(err).Msg("blocklist: could not count the feed's existing bans")
-		return 0
-	}
-	return n
+	// Older databases lack a raw count. The number of active claims is a lower bound.
+	return m.claims.CountSource(source)
 }
 
-// shrunk reports whether a feed that listed previous entries now lists fewer
-// than half as many. That pattern is a truncated download or a format change
-// far more often than a real cleanup, and pruning on it would unban most of
-// the list at once. A feed that stays small past the outage window is taken
-// as the new normal: its old bans would have expired by then anyway.
 func (m *Manager) shrunk(source string, previous, current int) bool {
 	if previous < shrinkGuardMinPrevious || current*shrinkGuardDivisor >= previous {
 		return false

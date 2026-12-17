@@ -61,7 +61,7 @@ Documentation PRs are always welcome — from typo fixes to new deployment examp
 
 | Tool | Minimum version |
 |------|----------------|
-| Go | 1.27.4 |
+| Go | 1.27.5 |
 | Docker | 20.10 |
 | Docker Compose | v2 |
 
@@ -163,14 +163,14 @@ func TestParseAndSanitize(t *testing.T) {
 
 Use temporary directories for tests that write to disk. Clean them up with `t.TempDir()`.
 
-**End-to-end checks (optional, local Docker targets only):**
+**End-to-end checks (optional, disposable UniFi OS Server Network 11.x lab only):**
 
-The checks below are optional and run against local Docker targets only. Never point them at a production UniFi controller or a production CrowdSec deployment. The offline checks above (`go test ./...`, `go test -race ./...` and `golangci-lint run ./...`) are required for every PR. `make docker-test` is the local container check for image and seccomp changes; it uses documentation addresses and placeholder keys, and CI runs the seccomp integration test.
+The checks below are optional and run exclusively against a disposable local Docker UniFi OS Server running UniFi Network 11.x (zone-based firewall). Never point live tests at a production UniFi controller, a real UDM/console, or a production CrowdSec deployment. Legacy firewall mode remains covered by the offline unit and fake-controller integration tests (`go test ./...`, `go test -race ./...`, and `golangci-lint run ./...`), which are required for every PR. `make docker-test` is the local container check for image and seccomp changes; it shares `scripts/test-seccomp.sh` with CI. The smoke test disables networking and checks the version, storage initialization and expected controller connection failure.
 
 - [ ] `make docker-build` succeeds; deployment with `docker compose up -d` uses the published image configured in Compose
 - [ ] Bouncer appears in the local CrowdSec `cscli bouncers list`
 - [ ] A test decision (`cscli decisions add -i 203.0.113.42 -t ban -d 1h`) appears in logs
-- [ ] Firewall group or zone policy is created/updated in the local lab controller
+- [ ] Traffic matching list and zone policy are created/updated in the disposable local UniFi Network 11.x lab controller
 - [ ] `GET /healthz` returns 200
 - [ ] `GET /readyz` returns 200 once the first LAPI batch is processed (local lab controller reachable)
 - [ ] `DRY_RUN=true` produces log output but no UniFi write requests

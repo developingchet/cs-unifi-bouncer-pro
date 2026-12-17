@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -147,8 +148,8 @@ func TestEnsureShards_RecoversSparseAPIOnlyGroups(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
 	ctrl.SetGroups(testSite, []controller.FirewallGroup{
-		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupMembers: []string{"1.1.1.1"}},
-		{ID: "group-3", Name: "crowdsec-block-v4-3", GroupMembers: []string{"2.2.2.2"}},
+		{ID: "group-0", Name: "crowdsec-block-v4-0", GroupType: "address-group", GroupMembers: []string{"1.1.1.1"}},
+		{ID: "group-3", Name: "crowdsec-block-v4-3", GroupType: "address-group", GroupMembers: []string{"2.2.2.2"}},
 	})
 	sm := newV4ShardManager(t, 1, ctrl, store)
 	if err := sm.EnsureShards(context.Background()); err != nil {
@@ -183,8 +184,8 @@ func TestEnsureShards_SameNameAcrossSites(t *testing.T) {
 	if _, err := MigrateCacheKeys(store); err != nil {
 		t.Fatal(err)
 	}
-	ctrl.SetGroups("site-a", []controller.FirewallGroup{{ID: "group-a", Name: name, GroupMembers: []string{"8.8.8.8"}}})
-	ctrl.SetGroups("site-b", []controller.FirewallGroup{{ID: "group-b", Name: name, GroupMembers: []string{"9.9.9.9"}}})
+	ctrl.SetGroups("site-a", []controller.FirewallGroup{{ID: "group-a", Name: name, GroupType: "address-group", GroupMembers: []string{"8.8.8.8"}}})
+	ctrl.SetGroups("site-b", []controller.FirewallGroup{{ID: "group-b", Name: name, GroupType: "address-group", GroupMembers: []string{"9.9.9.9"}}})
 	for _, tc := range []struct {
 		site, id, ip string
 	}{{"site-a", "group-a", "8.8.8.8"}, {"site-b", "group-b", "9.9.9.9"}} {
@@ -212,7 +213,7 @@ func TestEnsureShards_CustomHexIndexWithoutCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctrl.SetGroups(testSite, []controller.FirewallGroup{{ID: "group-a", Name: "crowdsec-block-v4-a", GroupMembers: []string{"8.8.8.8"}}})
+	ctrl.SetGroups(testSite, []controller.FirewallGroup{{ID: "group-a", Name: "crowdsec-block-v4-a", GroupType: "address-group", GroupMembers: []string{"8.8.8.8"}}})
 	sm := NewShardManager(testSite, false, 5, namer, ctrl, store, zerolog.Nop(), 0, false, "legacy")
 	if err := sm.EnsureShards(context.Background()); err != nil {
 		t.Fatal(err)
@@ -932,8 +933,8 @@ func TestSyncShard_PutNotFound_ResetsToPending(t *testing.T) {
 	ctrl.SetError("UpdateFirewallGroup", &controller.ErrNotFound{URL: "/api/groups/" + shardID})
 
 	// syncAllFamilies should return nil (404 is handled gracefully).
-	if err := sm.syncAllFamilies(context.Background()); err != nil {
-		t.Fatalf("syncAllFamilies: expected nil on 404, got: %v", err)
+	if err := sm.syncAllFamilies(context.Background()); !errors.Is(err, ErrSyncDeferred) {
+		t.Fatalf("syncAllFamilies: expected deferred on 404, got: %v", err)
 	}
 
 	// Shard must now be Pending with an empty ID.

@@ -192,3 +192,10 @@ var (
 		Help:      "Total Cloudflare whitelist sync failures.",
 	})
 )
+
+var (
+	StartupSnapshot = promauto.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: "startup_snapshot_timestamp_seconds", Help: "Last durably ingested complete startup snapshot."})
+	StreamPull      = promauto.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: "stream_pull_timestamp_seconds", Help: "Last successfully processed stream response."})
+	SiteWrite       = promauto.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "site_write_timestamp_seconds", Help: "Last completed membership write for a site."}, []string{"site"})
+	FeedFailures    = promauto.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "feed_consecutive_failures", Help: "Consecutive incomplete imports for this feed."}, []string{"source"})
+)

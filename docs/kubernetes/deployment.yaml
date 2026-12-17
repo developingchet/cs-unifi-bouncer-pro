@@ -29,11 +29,12 @@ spec:
     spec:
       # The bouncer does not talk to the Kubernetes API; do not hand it a token.
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
       containers:
         - name: cs-unifi-bouncer-pro
           # Pin to a specific release tag. Using 'latest' is not recommended in production
           # as it makes rollbacks and auditing difficult.
-          image: developingchet/cs-unifi-bouncer-pro:2.4.2
+          image: developingchet/cs-unifi-bouncer-pro:2.5.0
           args: ["run"]
           env:
             - name: DATA_DIR

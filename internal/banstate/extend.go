@@ -86,33 +86,23 @@ func (m *Manager) ReleaseSourceExcept(ctx context.Context, source string, keep m
 	if m.dryRun {
 		return 0, nil
 	}
-	m.mu.Lock()
-	bans, err := m.store.BanList()
-	m.mu.Unlock()
+	var stale []ReleaseRequest
+	err := storage.WalkBans(m.store, func(ip string, entry storage.BanEntry) {
+		if _, held := entry.Claims[source]; held {
+			if _, listed := keep[ip]; !listed {
+				stale = append(stale, ReleaseRequest{IP: ip, Source: source})
+			}
+		}
+	})
 	if err != nil {
 		return 0, fmt.Errorf("list bans: %w", err)
 	}
-	var stale []string
-	for ip, entry := range bans {
-		if _, held := entry.Claims[source]; !held {
-			continue
-		}
-		if _, listed := keep[ip]; !listed {
-			stale = append(stale, ip)
-		}
-	}
+	results, err := m.ReleaseBatch(ctx, stale, false)
 	removed := 0
-	for _, ip := range stale {
-		if err := ctx.Err(); err != nil {
-			return removed, err
-		}
-		unbanned, err := m.Release(ctx, ip, source)
-		if err != nil {
-			return removed, fmt.Errorf("release %s: %w", ip, err)
-		}
-		if unbanned {
+	for _, gone := range results {
+		if gone {
 			removed++
 		}
 	}
-	return removed, nil
+	return removed, err
 }

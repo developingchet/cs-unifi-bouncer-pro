@@ -89,6 +89,10 @@ func (lm *LegacyManager) EnsureRules(ctx context.Context, site string, v4Shards,
 		return err
 	}
 
+	if len(failed) > 0 {
+		return provisionFailure(failed)
+	}
+	deleted := map[string]string{}
 	// API-level orphan sweep: delete owned pre-existing rules that are no longer
 	// for an active shard. Uses existingRules (the snapshot
 	// taken before any creates above) so newly-created rules are never swept.
@@ -116,6 +120,7 @@ func (lm *LegacyManager) EnsureRules(ctx context.Context, site string, v4Shards,
 			continue
 		}
 		if delErr := lm.ctrl.DeleteFirewallRule(ctx, site, r.ID); delErr != nil {
+			failed = append(failed, fmt.Errorf("delete orphaned rule %s: %w", r.Name, delErr))
 			lm.log.Warn().Err(delErr).Str("rule", r.Name).Str("site", site).
 				Msg("failed to delete API-orphaned legacy rule")
 			continue
@@ -123,11 +128,26 @@ func (lm *LegacyManager) EnsureRules(ctx context.Context, site string, v4Shards,
 			lm.log.Info().Str("rule", r.Name).Str("site", site).
 				Msg("deleted API-orphaned legacy rule (matches managed description, not in current config)")
 		}
-		if err := deleteCachedPolicy(lm.store, site, r.Name); err != nil {
-			return fmt.Errorf("remove orphaned rule %s from cache: %w", r.Name, err)
+		deleted[r.ID] = r.Name
+	}
+	if len(deleted) > 0 {
+		remaining, err := lm.ctrl.ListFirewallRules(controller.FreshListing(ctx), site)
+		if err != nil {
+			return errors.Join(append(failed, err)...)
+		}
+		for _, r := range remaining {
+			if name, ok := deleted[r.ID]; ok {
+				failed = append(failed, fmt.Errorf("orphaned rule %s still present", name))
+				delete(deleted, r.ID)
+			}
+		}
+		for _, name := range deleted {
+			if err := deleteCachedPolicy(lm.store, site, name); err != nil {
+				failed = append(failed, fmt.Errorf("remove orphaned rule %s from cache: %w", name, err))
+			}
 		}
 	}
-	return provisionFailure(failed)
+	return errors.Join(failed...)
 }
 
 // ownsRule reports whether the orphan sweep may treat r as the bouncer's own.

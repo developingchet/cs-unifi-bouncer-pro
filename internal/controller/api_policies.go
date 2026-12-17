@@ -21,7 +21,10 @@ func listZonePoliciesV1(ctx context.Context, c *unifiClient, siteID string) ([]Z
 	for _, raw := range data {
 		var p apiV1Policy
 		if err := json.Unmarshal(raw, &p); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid policies listing: %w", err)
+		}
+		if p.ID == "" {
+			return nil, fmt.Errorf("missing ID in policies listing")
 		}
 		out = append(out, v1PolicyToModel(p))
 	}

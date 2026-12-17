@@ -103,7 +103,7 @@ flowchart TD
     run --> batch{"First LAPI batch<br/>applied and synced?"}
     batch -->|yes| ready["Readiness checks<br/>controller and LAPI"]
     batch -->|yes| gate["Reconcile gate opens"]
-    batch -->|"no, after 5 min<br/>and bbolt holds bans"| gate
+    batch -->|"no, after 5 min<br/>with a trusted prior snapshot and bans"| gate
     gate --> startupRec["Startup reconcile<br/>(FIREWALL_RECONCILE_ON_START)"]
     startupRec --> periodic["Periodic reconcile every<br/>FIREWALL_RECONCILE_INTERVAL"]
 ```
@@ -117,7 +117,11 @@ Details of the steps:
 - **Health server**: it starts before the firewall infrastructure is loaded, so `/healthz` answers while a large ban list is loaded and pulled from the LAPI, which can take several minutes.
 - **LoadInfrastructure**: reads the Network version once, resolves each site's mode (below), loads the shards from bbolt and the controller, warns about objects named like this instance's own that bbolt has no record of, and in zone mode resolves the site UUID and zones. Bans can be applied as soon as it returns.
 - **Repair**: `RepairInfrastructure` ensures the block policy or legacy rule of every loaded shard. It runs beside the decision stream, so new bans are applied meanwhile; a shard whose rule or policy cannot be provisioned is logged and retried by the next sync.
-- **Reconcile gate**: reconcile removes controller addresses that bbolt does not hold. A new or lost database holds no bans until the LAPI resends the active decisions, so reconciling earlier would strip every enforced ban from the controller. Reconciles start after the first stream batch has been applied and synced (`startup stream batch synced to UniFi`). If no batch arrives within 5 minutes and the database already holds bans, they start from that database; an empty database keeps waiting.
+- **Reconcile gate** opens after the initial stream response has been fully recorded and its dirty writes completed. A startup marker is invalidated before ingestion and restored only on completion. Storage failures stop the stream and require a fresh startup response. The five-minute fallback requires a readable, populated database with a completed marker both before producers start and at timeout. Manual and feed writes cannot qualify a new database. The fallback opens reconciliation only. Readiness still waits for the stream.
+
+The final membership diff rechecks bbolt keys under the claim lock and applies local changes under the shard lock. Controller requests run outside the claim lock. Release and expiry batches use at most 500 entries per transaction and recheck current ownership before deleting. A shared decoded view serves startup migrations. A full reconcile reads canonical keys once and only rechecks families with differences. A missing active shard requires a fresh listing before adoption or recreation.
+
+Shutdown cancels all producers on a signal or an internal failure. One deadline covers the health server, stream, feed and repair workers, notification and metrics drains, and the final shard cache save.
 
 ---
 
@@ -164,7 +168,7 @@ Ban and unban decisions are processed synchronously, one CrowdSec decision batch
 
 Re-delivered decisions update the same claim after a reconnect, while distinct decisions and feeds independently keep the ban alive. After all decisions in a batch are handled, `SyncDirty` writes the dirty shards to the controller (see [Shards and Syncing](#shards-and-syncing)).
 
-The bans of a batch are claimed 500 at a time: one bbolt transaction records their claims, the new ones marked pending, and a second clears the pending flag of those added to their shards. Their history events are written together in a third, so a burst of decisions costs three disk syncs per 500 instead of three per decision. Deletions follow the bans of the batch one at a time, in the order the LAPI sent them.
+The bans of a batch are claimed 500 at a time: one bbolt transaction records their claims, the new ones marked pending, and a second clears the pending flag of those added to their shards. Their history events are written together in a third, so a burst of decisions costs three disk syncs per 500 instead of three per decision. Deletions follow bans in LAPI order. Each group of up to 500 releases shares a transaction, preserving other claims on the same address. The stream checkpoint is recorded after all batches complete.
 
 `DECISION_RATE_LIMIT` puts a token bucket in front of the job handler, so a large ban wave is applied at a bounded rate instead of all at once. Decisions admitted within the burst are claimed together; once the bucket is empty, each decision is applied as soon as it is admitted. Only bans take a token: the first stream block lists every expired decision the LAPI still holds as deleted, and pacing those would hold readiness back for no gain, since a deletion reaches the controller only at the next flush.
 
@@ -368,6 +372,7 @@ Persistent state is stored in a single [bbolt](https://github.com/etcd-io/bbolt)
 
 | Bucket | Key | Value |
 |--------|-----|-------|
+| `checkpoints` | Source or site key | Last completed import or write and feed recovery state |
 | `bans` | IP string | msgpack-encoded `BanEntry` with expiry, source claims, and pending state |
 | `groups` | site and group name | msgpack-encoded `GroupRecord` with UniFi ID, shard index, family, and members |
 | `policies` | site and policy name | msgpack-encoded `PolicyRecord` with UniFi ID and firewall mode |
@@ -377,7 +382,7 @@ A shard's `groups` record saves its members when the shard is created, then at m
 
 The `events` bucket is a ring buffer. Keys are auto-incrementing uint64 values encoded as 8-byte big-endian, which guarantees chronological cursor iteration. When the entry count exceeds `HISTORY_MAX_EVENTS`, the oldest entries (lowest keys) are pruned in the same write transaction. The key count is determined by cursor iteration rather than `Stats().KeyN` (which reflects stats at transaction start, not after mid-transaction mutations).
 
-bbolt provides ACID transactions with a single writer at a time, and the daemon holds an exclusive lock on the file. `status` reads a snapshot from the running daemon, and `reconcile`, `ban` and `unban` ask it to do the work through `/control/*`, so they run while it holds the lock (see [Health endpoints](#health-endpoints)); with the daemon stopped they open the file themselves. `drain` always opens it itself and needs the daemon stopped. `DRY_RUN` uses a store that reads `bouncer.db` if it exists and keeps every write in memory.
+The daemon holds an exclusive lock on the database. Summary and address queries use `/status/query`. Full listings, history and previews read a consistent snapshot while the database is locked. Write commands use the guarded `/control/*` routes. Stop the daemon before `drain`. A dry-run store opens an existing database read-only and discards writes.
 
 ### Startup and periodic reconcile
 
@@ -421,7 +426,7 @@ The `status history` and `status ip` subcommands read them.
 
 `internal/blocklist.Manager` fetches plain-text IP/CIDR URLs on startup and on a ticker. Generic `BLOCKLIST_URLS` and the optional AbuseIPDB importer have separate claim namespaces even when they use the same URL. Each source key is a stable hash of the URL, prefixed by importer kind; the URL path and query are absent from stored claims and logs. Claims that older releases keyed by URL are rekeyed when the database is opened, keeping their expiry. Addresses are claimed in chunks of 500, so CrowdSec decisions interleave with a large import.
 
-The AbuseIPDB importer selects a report window and can include or exclude entries by the two-letter country tag in each line's comment. A complete refresh applies valid entries and immediately releases that importer's claims for entries no longer selected. A fetch that looks damaged never prunes: a response containing invalid lines, a feed that lists fewer than half the entries of its last full fetch, and a country filter that matches none of the entries all keep the existing claims.
+The AbuseIPDB importer selects a report window and can include or exclude entries by the two-letter country tag in each line's comment. A complete refresh applies valid entries and immediately releases that importer's claims for entries no longer selected. A fetch that looks damaged never prunes: a response containing invalid lines, a feed below half of its previous unique pre-filter size (previously at least 50 entries and still within the outage window), and a country filter that matches none of the entries all keep the existing claims.
 
 Refreshes set claim expiry to `now + 2×interval`. A failed or partial fetch can extend existing claims for up to `BAN_TTL` after the last complete fetch; after that, claims absent from valid entries are allowed to expire. The firewall ban remains while any other feed or CrowdSec decision still claims the IP.
 
@@ -471,7 +476,7 @@ The per-pair filter lists, staged policies and Cloudflare whitelist objects have
 
 ### Prometheus metrics
 
-28 metrics under the `crowdsec_unifi_` namespace are served at `/metrics` on `METRICS_ADDR` (default `:9090`) while `METRICS_ENABLED=true`:
+Metrics under the `crowdsec_unifi_` namespace are served at `/metrics` on `METRICS_ADDR` (default `:9090`) while `METRICS_ENABLED=true`:
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
@@ -480,7 +485,7 @@ The per-pair filter lists, staged policies and Cloudflare whitelist objects have
 | `crowdsec_unifi_decisions_in_flight` | Gauge | | Decisions currently being processed by the job handler |
 | `crowdsec_unifi_decision_latency_seconds` | Histogram | | Time from receiving a ban decision to recording it in the ban database and in-memory shard. Measured before the controller write, so it does not include UniFi API time; use `shard_sync_duration_seconds` and `unsynced_ips` for that. Buckets: 0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0 s |
 | `crowdsec_unifi_active_bans` | Gauge | `family`, `site` | Addresses in the site's shards, including any not yet on the controller, set at each sync and reconcile |
-| `crowdsec_unifi_unsynced_ips` | Gauge | `family`, `site` | Bans held in shards that are not enforced yet: the shard object or its block policy/rule is missing on the controller, or the controller refused the entry itself. Alert when above 0 for more than a few minutes |
+| `crowdsec_unifi_unsynced_ips` | Gauge | `family`, `site` | Bans held in shards that are not enforced yet: pending initial writes and additions, missing objects or coverage, and refused entries. Alert when above 0 for more than a few minutes |
 | `crowdsec_unifi_api_calls_total` | Counter | `endpoint`, `status`, `site` | UniFi API calls. `site` is empty for calls that belong to no site, such as the ping and the site list |
 | `crowdsec_unifi_api_duration_seconds` | Histogram | `endpoint`, `site` | UniFi API call latency |
 | `crowdsec_unifi_auth_errors_total` | Counter | | Failed username/password logins to the controller |
@@ -494,7 +499,11 @@ The per-pair filter lists, staged policies and Cloudflare whitelist objects have
 | `crowdsec_unifi_shard_sync_duration_seconds` | Histogram | `family`, `shard`, `site` | Shard sync duration |
 | `crowdsec_unifi_shard_create_failures_total` | Counter | `family`, `site` | Failed attempts to create a shard object. Creates back off exponentially (30s up to 30m); the log line carries the controller's reason |
 | `crowdsec_unifi_shards_rebalanced_total` | Counter | `family`, `site` | Shards drained by the rebalance pass |
-| `crowdsec_unifi_dirty_shards` | Gauge | | Shards pending sync at the last `SyncDirty` call |
+| `crowdsec_unifi_startup_snapshot_timestamp_seconds` | Gauge | | Last complete durable startup ingestion |
+| `crowdsec_unifi_stream_pull_timestamp_seconds` | Gauge | | Last processed stream response |
+| `crowdsec_unifi_site_write_timestamp_seconds` | Gauge | `site` | Last completed membership write |
+| `crowdsec_unifi_feed_consecutive_failures` | Gauge | `source` | Consecutive incomplete or failed imports |
+| `crowdsec_unifi_dirty_shards` | Gauge | | Shards still dirty after the last `SyncDirty` call |
 | `crowdsec_unifi_last_sync_timestamp_seconds` | Gauge | | Unix timestamp of the last `SyncDirty` pass that wrote every dirty shard. Alert when it is older than a few minutes |
 | `crowdsec_unifi_circuit_breaker_open` | Gauge | | `1` when the sync circuit breaker is open, `0` otherwise. Alert when it stays `1` for more than a minute |
 | `crowdsec_unifi_zone_block_policies` | Gauge | `direction` (`inbound`, `egress`), `site` | Zone block policies the bouncer keeps on the controller |
@@ -524,9 +533,10 @@ This is distinct from the Prometheus metrics, which are cumulative for process d
 These HTTP endpoints run on `HEALTH_ADDR` (default `:8081`):
 
 - `GET /healthz` — liveness probe; returns 200 while the process is running
-- `GET /readyz` — readiness probe; returns 503 `starting` until the first CrowdSec decision batch has been processed, then pings the UniFi controller (and the LAPI when `HEALTH_CHECK_LAPI=true`) and returns 200 only if they answer. The result, pass or fail, is cached for 5 seconds and concurrent requests share one check, so polling `/readyz` cannot multiply load on the controller or its login rate limit
+- `GET /readyz` — readiness probe; returns 503 `starting` until the first complete CrowdSec batch and 503 `controller writes pending` after a failed stream flush. Once synced it pings the UniFi controller (and the LAPI when `HEALTH_CHECK_LAPI=true`) and returns 200 only if they answer. The result, pass or fail, is cached for 5 seconds and concurrent requests share one check, so polling `/readyz` cannot multiply load on the controller or its login rate limit
+- `GET /status/query` returns counts and freshness or, with `ip` and optional `limit`, an address explanation with exact history. It uses the same local token as snapshots.
 - `GET /status/db` — a consistent copy of the ban database for the `status` command, which cannot open the file while the daemon holds its lock. It answers only requests from the same host that carry the token the daemon writes to `status.token` in `DATA_DIR`, and serves one copy at a time.
-- `GET /status/sync` — the firewall sync state as JSON, the same values the `dirty_shards`, `unsynced_ips`, `circuit_breaker_open` and `last_sync_timestamp_seconds` metrics hold: `startup_synced`, `dirty_shards`, `unsynced_ips` with `unsynced_by_site` (site, family, count), `circuit_breaker_open`, `last_sync` (RFC 3339, or `null` before the first complete sync) and `last_sync_age_seconds`. `status sync` prints it.
+- `GET /status/sync` — the firewall sync state as JSON, the same values the `dirty_shards`, `unsynced_ips`, `circuit_breaker_open` and `last_sync_timestamp_seconds` metrics hold: `startup_synced`, `dirty_shards`, `unsynced_ips` with `unsynced_by_site` (site, family, count), `circuit_breaker_open`, `last_sync` (RFC 3339, or `null` before the first complete sync) and `last_sync_age_seconds`. `status sync` prints it. The JSON response also includes `freshness` checkpoints.
 - `POST /control/ban`, `POST /control/unban`, `POST /control/reconcile` — the `ban`, `unban` and `reconcile` commands while the daemon runs. Ban and unban take a JSON body, `{"ip": "203.0.113.42", "duration": "1h"}` (`duration` is optional; empty or `0` means `BAN_TTL`, longer values are capped at it) and `{"ip": "203.0.113.42"}`; reconcile takes none. A ban passes the guards CrowdSec decisions do (private, loopback and link-local ranges, `BLOCK_WHITELIST`, ranges broader than /8 or /32) and is a `manual` claim in the ban-state manager, like any other source; bans and unbans are recorded in the history with origin `manual`, and are written to UniFi at once. The answer is JSON: the address, the number of sites, the expiry or whether a ban was lifted, and `sync_error` when the change is recorded but UniFi could not be updated yet (the next sync retries it). A reconcile answers `added`, `removed`, `elapsed_seconds` and `error` for a partial run; it is refused with 503 until the first CrowdSec batch has been applied, as the periodic reconcile is, and with 409 while another requested reconcile runs.
 
 `/status/sync` and the control endpoints are guarded exactly like `/status/db`: same host and the `X-Status-Token` header from `status.token`, or 403. A request body is at most 4 KiB of `application/json` with no unknown fields; anything else is refused with 400 or 415. The endpoints answer 503 until the firewall infrastructure has loaded, and are not served in dry-run mode.

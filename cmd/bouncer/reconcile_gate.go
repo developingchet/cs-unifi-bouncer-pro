@@ -21,7 +21,9 @@ const startupReconcileFallback = 5 * time.Minute
 // reconciling it would strip every enforced ban from the controller.
 func gateReconciles(ctx context.Context, onSynced func(func()), banCount func() (int, error),
 	fallback time.Duration, start func(), log zerolog.Logger,
-) {
+) <-chan struct{} {
+	done := make(chan struct{})
+	initial, initialErr := banCount()
 	var started atomic.Bool
 	once := sync.OnceFunc(func() {
 		started.Store(true)
@@ -29,6 +31,7 @@ func gateReconciles(ctx context.Context, onSynced func(func()), banCount func() 
 	})
 	onSynced(once)
 	go func() {
+		defer close(done)
 		timer := time.NewTimer(fallback)
 		defer timer.Stop()
 		select {
@@ -37,6 +40,10 @@ func gateReconciles(ctx context.Context, onSynced func(func()), banCount func() 
 		case <-timer.C:
 		}
 		if started.Load() {
+			return
+		}
+		if initialErr != nil || initial == 0 {
+			log.Warn().Msg("waiting for a complete CrowdSec startup snapshot")
 			return
 		}
 		n, err := banCount()
@@ -51,4 +58,5 @@ func gateReconciles(ctx context.Context, onSynced func(func()), banCount func() 
 			once()
 		}
 	}()
+	return done
 }

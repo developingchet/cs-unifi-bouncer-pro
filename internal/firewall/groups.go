@@ -129,6 +129,7 @@ type ShardFamily struct {
 // In zone mode, shards are Traffic Matching Lists; in legacy mode, they are firewall groups.
 type ShardManager struct {
 	mu         sync.RWMutex
+	revision   uint64
 	site       string
 	ipv6       bool
 	family     string
@@ -319,6 +320,7 @@ func (sm *ShardManager) AddIP(_ context.Context, ip string) error {
 // addIPLocked places ip and returns the index of the shard that holds it and
 // whether that shard was allocated by this call. Callers hold sm.mu.
 func (sm *ShardManager) addIPLocked(ip string) (owner int, allocated bool) {
+	sm.revision++
 	family := sm.fam
 
 	if idx, owned := family.ipOwner[ip]; owned {
@@ -361,6 +363,7 @@ func (sm *ShardManager) RemoveIP(ip string) {
 // removeIPLocked drops ip from its shard and the owner map, and reports
 // whether it was tracked. Callers hold sm.mu.
 func (sm *ShardManager) removeIPLocked(ip string) bool {
+	sm.revision++
 	family := sm.fam
 	shardIdx, owned := family.ipOwner[ip]
 	if !owned {
@@ -401,6 +404,25 @@ func (sm *ShardManager) Contains(ip string) bool {
 	family := sm.fam
 	_, ok := family.ipOwner[ip]
 	return ok
+}
+
+// diffDesired computes addresses present in desired but absent from shards, and
+// addresses present in shards but absent from desired, under a single read lock.
+func (sm *ShardManager) diffDesired(desired map[string]struct{}) (missing, extra []string) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	owned := sm.fam.ipOwner
+	for ip := range desired {
+		if _, ok := owned[ip]; !ok {
+			missing = append(missing, ip)
+		}
+	}
+	for ip := range owned {
+		if _, ok := desired[ip]; !ok {
+			extra = append(extra, ip)
+		}
+	}
+	return missing, extra
 }
 
 // Len returns the number of IPs across all shards.
@@ -498,10 +520,10 @@ func (sm *ShardManager) updateMetricsLocked() {
 	unsynced := 0
 	for _, s := range family.Shards {
 		// A shard enforces nothing until it exists and has its block policy or rule.
-		if s.ID == "" || s.activationPending {
+		if s.ID == "" || s.State == ShardStatePending || s.activationPending {
 			unsynced += s.IPs.Len()
 		} else {
-			unsynced += s.refusedCount(sm.now())
+			unsynced += min(s.IPs.Len(), s.refusedCount(sm.now())+s.IPs.pendingAdds())
 		}
 		name := s.Name // rendered once at allocation; this runs on every add
 		count := float64(s.IPs.Len())

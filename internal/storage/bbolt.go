@@ -43,7 +43,7 @@ func NewBboltStore(dataDir string, log zerolog.Logger, maxEvents int) (Store, er
 		return nil, fmt.Errorf("open bbolt at %s (stop the running bouncer before offline commands): %w", path, err)
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{bucketBans, bucketGroups, bucketPolicies, bucketEvents} {
+		for _, name := range []string{bucketBans, bucketGroups, bucketPolicies, bucketEvents, "checkpoints"} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return fmt.Errorf("create bucket %s: %w", name, err)
 			}
@@ -67,14 +67,27 @@ var ErrDatabaseLocked = errors.New("database is locked by another process")
 // It does not create the file or buckets. While the daemon holds its exclusive
 // lock the open fails with ErrDatabaseLocked.
 func NewBboltStoreReadOnly(dataDir string) (Store, error) {
-	return OpenBboltFileReadOnly(filepath.Join(dataDir, "bouncer.db"))
+	return OpenBboltFileReadOnlyTimeout(filepath.Join(dataDir, "bouncer.db"), 3*time.Second)
+}
+
+// NewBboltStoreReadOnlyTimeout opens an existing bbolt database in read-only
+// mode, failing with ErrDatabaseLocked if the file lock is not acquired within
+// timeout.
+func NewBboltStoreReadOnlyTimeout(dataDir string, timeout time.Duration) (Store, error) {
+	return OpenBboltFileReadOnlyTimeout(filepath.Join(dataDir, "bouncer.db"), timeout)
 }
 
 // OpenBboltFileReadOnly opens the bbolt database file at path read-only.
 func OpenBboltFileReadOnly(path string) (Store, error) {
+	return OpenBboltFileReadOnlyTimeout(path, 3*time.Second)
+}
+
+// OpenBboltFileReadOnlyTimeout opens the bbolt database file at path read-only
+// with a caller-specified lock timeout.
+func OpenBboltFileReadOnlyTimeout(path string, timeout time.Duration) (Store, error) {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{
 		ReadOnly: true,
-		Timeout:  3 * time.Second,
+		Timeout:  timeout,
 	})
 	if errors.Is(err, berrors.ErrTimeout) {
 		return nil, fmt.Errorf("open bbolt (read-only) at %s: %w", path, ErrDatabaseLocked)
@@ -114,6 +127,35 @@ func (s *bboltStore) BanGet(ip string) (*BanEntry, error) {
 	return entry, err
 }
 
+func (s *bboltStore) readBans(keys []string) (map[string]BanEntry, error) {
+	entries := make(map[string]BanEntry, len(keys))
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketBans))
+		if b == nil {
+			return nil
+		}
+		for _, ip := range keys {
+			if _, seen := entries[ip]; seen {
+				continue
+			}
+			value := b.Get([]byte(ip))
+			if value == nil {
+				continue
+			}
+			var entry BanEntry
+			if err := msgpack.Unmarshal(value, &entry); err != nil {
+				return fmt.Errorf("decode ban for %s: %w", ip, err)
+			}
+			entries[ip] = entry
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 func (s *bboltStore) BanPut(ip string, entry BanEntry) error {
 	data, err := msgpack.Marshal(entry)
 	if err != nil {
@@ -125,22 +167,32 @@ func (s *bboltStore) BanPut(ip string, entry BanEntry) error {
 }
 
 func (s *bboltStore) BanPutMany(entries map[string]BanEntry) error {
-	if len(entries) == 0 {
+	return s.BanUpdate(entries, nil)
+}
+
+func (s *bboltStore) BanUpdate(entries map[string]BanEntry, deletes []string) error {
+	if len(entries) == 0 && len(deletes) == 0 {
 		return nil
 	}
-	encoded := make(map[string][]byte, len(entries))
+	type record struct{ key, value []byte }
+	encoded := make([]record, 0, len(entries))
 	for ip, entry := range entries {
 		data, err := msgpack.Marshal(entry)
 		if err != nil {
 			return fmt.Errorf("marshal BanEntry for %s: %w", ip, err)
 		}
-		encoded[ip] = data
+		encoded = append(encoded, record{[]byte(ip), data})
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(bucketBans))
-		for ip, data := range encoded {
-			if err := bucket.Put([]byte(ip), data); err != nil {
-				return fmt.Errorf("put ban %s: %w", ip, err)
+		for _, ip := range deletes {
+			if err := bucket.Delete([]byte(ip)); err != nil {
+				return err
+			}
+		}
+		for _, rec := range encoded {
+			if err := bucket.Put(rec.key, rec.value); err != nil {
+				return fmt.Errorf("put ban %s: %w", rec.key, err)
 			}
 		}
 		return nil
@@ -430,4 +482,98 @@ func (s *bboltStore) WriteSnapshot(w io.Writer) (int64, error) {
 		return err
 	})
 	return n, err
+}
+
+func (s *bboltStore) Checkpoints() (map[string]Checkpoint, error) {
+	out := map[string]Checkpoint{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("checkpoints"))
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var c Checkpoint
+			if err := msgpack.Unmarshal(v, &c); err != nil {
+				return fmt.Errorf("decode checkpoint: %w", err)
+			}
+			out[string(k)] = c
+			return nil
+		})
+	})
+	return out, err
+}
+func (s *bboltStore) SaveCheckpoint(key string, c Checkpoint) error {
+	data, err := msgpack.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("checkpoints")).Put([]byte(key), data) })
+}
+
+// VisitBans streams one record at a time. The visitor must never write to
+// this store while the read transaction is open.
+func (s *bboltStore) VisitBans(visit func(string, BanEntry)) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketBans))
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var e BanEntry
+			if err := msgpack.Unmarshal(v, &e); err != nil {
+				return fmt.Errorf("read ban %s: %w", k, err)
+			}
+			visit(string(k), e)
+			return nil
+		})
+	})
+}
+
+// StatusCounts avoids materializing the claim maps, group members and
+// policy records in a live summary.
+func (s *bboltStore) StatusCounts(now time.Time) (counts Counts, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket([]byte(bucketPolicies)); b != nil {
+			counts.Policies = b.Stats().KeyN
+		}
+		if b := tx.Bucket([]byte(bucketGroups)); b != nil {
+			err := b.ForEach(func(_, v []byte) error {
+				var rec struct{ UpdatedAt time.Time }
+				if e := msgpack.Unmarshal(v, &rec); e != nil {
+					return e
+				}
+				counts.Groups++
+				if rec.UpdatedAt.After(counts.LastGroupUpdate) {
+					counts.LastGroupUpdate = rec.UpdatedAt
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		b := tx.Bucket([]byte(bucketBans))
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			var e struct {
+				ExpiresAt time.Time
+				Pending   bool
+			}
+			if err := msgpack.Unmarshal(v, &e); err != nil {
+				return err
+			}
+			if !e.ExpiresAt.IsZero() && !e.ExpiresAt.After(now) {
+				counts.Expired++
+			} else {
+				counts.Active++
+			}
+			if e.Pending {
+				counts.Pending++
+			}
+			return nil
+		})
+	})
+	return counts, err
 }

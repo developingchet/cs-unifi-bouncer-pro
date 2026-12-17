@@ -9,11 +9,12 @@ import (
 // MockStore implements storage.Store with in-memory maps for testing.
 // All methods are safe for concurrent use.
 type MockStore struct {
-	mu       sync.Mutex
-	bans     map[string]storage.BanEntry
-	groups   map[string]storage.GroupRecord
-	policies map[string]storage.PolicyRecord
-	events   []storage.EventEntry
+	mu          sync.Mutex
+	checkpoints map[string]storage.Checkpoint
+	bans        map[string]storage.BanEntry
+	groups      map[string]storage.GroupRecord
+	policies    map[string]storage.PolicyRecord
+	events      []storage.EventEntry
 
 	// Error injection: method -> next error (consumed on first call)
 	errors map[string]error
@@ -326,5 +327,51 @@ func (m *MockStore) SizeBytes() (int64, error) {
 }
 
 func (m *MockStore) Close() error {
+	return nil
+}
+
+func (m *MockStore) SaveCheckpoint(key string, c storage.Checkpoint) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.check("SaveCheckpoint"); err != nil {
+		return err
+	}
+	if m.checkpoints == nil {
+		m.checkpoints = make(map[string]storage.Checkpoint)
+	}
+	m.checkpoints[key] = c
+	return nil
+}
+func (m *MockStore) Checkpoints() (map[string]storage.Checkpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]storage.Checkpoint{}
+	for k, v := range m.checkpoints {
+		out[k] = v
+	}
+	return out, m.check("Checkpoints")
+}
+func (m *MockStore) BanUpdate(puts map[string]storage.BanEntry, deletes []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.check("BanUpdate"); err != nil {
+		return err
+	}
+	if len(deletes) > 0 {
+		if err := m.check("BanDelete"); err != nil {
+			return err
+		}
+	}
+	if len(puts) > 0 {
+		if err := m.check("BanPut"); err != nil {
+			return err
+		}
+	}
+	for _, ip := range deletes {
+		delete(m.bans, ip)
+	}
+	for ip, v := range puts {
+		m.bans[ip] = v
+	}
 	return nil
 }

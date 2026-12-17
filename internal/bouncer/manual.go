@@ -89,14 +89,15 @@ type eventRecorder interface {
 // serves them on its health address; the CLI runs them directly when the
 // daemon is stopped.
 type ManualActions struct {
-	Claims    banClaimer
-	Firewall  firewallSyncer
-	History   eventRecorder
-	Sites     []string
-	BanTTL    time.Duration
-	Whitelist []*net.IPNet
-	DryRun    bool
-	Log       zerolog.Logger
+	Claims       banClaimer
+	Firewall     firewallSyncer
+	History      eventRecorder
+	Sites        []string
+	BanTTL       time.Duration
+	Whitelist    []*net.IPNet
+	IPv6Disabled bool
+	DryRun       bool
+	Log          zerolog.Logger
 }
 
 // ManualResult reports a manual ban or unban. SyncErr is set when the change
@@ -115,6 +116,9 @@ func (a *ManualActions) Ban(ctx context.Context, value string, dur time.Duration
 	if err != nil {
 		return ManualResult{}, err
 	}
+	if a.IPv6Disabled && decision.IsIPv6(ip) {
+		return ManualResult{}, &InvalidRequestError{Err: fmt.Errorf("IPv6 enforcement is disabled")}
+	}
 	dur, err = ManualBanDuration(dur, a.BanTTL)
 	if err != nil {
 		return ManualResult{}, err
@@ -125,7 +129,17 @@ func (a *ManualActions) Ban(ctx context.Context, value string, dur time.Duration
 	}
 	a.record("ban", ip)
 	a.Log.Info().Str("ip", ip).Time("expires_at", expiresAt).Msg("manual ban")
-	return ManualResult{IP: ip, ExpiresAt: expiresAt, SyncErr: a.sync(ctx)}, nil
+	syncErr := a.sync(ctx)
+	if fw, ok := a.Firewall.(interface {
+		Evidence(string, string, bool) string
+	}); ok && !a.DryRun {
+		for _, site := range a.Sites {
+			if state := fw.Evidence(site, ip, decision.IsIPv6(ip)); state != "acknowledged" {
+				syncErr = errors.Join(syncErr, fmt.Errorf("site %s: %s", site, state))
+			}
+		}
+	}
+	return ManualResult{IP: ip, ExpiresAt: expiresAt, SyncErr: syncErr}, nil
 }
 
 // Unban lifts every claim on value, records it in the history and writes the
@@ -135,7 +149,20 @@ func (a *ManualActions) Unban(ctx context.Context, value string) (ManualResult, 
 	if err != nil {
 		return ManualResult{}, &InvalidRequestError{Err: err}
 	}
-	removed, err := a.Claims.ReleaseAll(ctx, ip, decision.IsIPv6(ip))
+	ipv6 := decision.IsIPv6(ip)
+	wasTracked := false
+	if fw, ok := a.Firewall.(interface {
+		Evidence(string, string, bool) string
+	}); ok && !a.DryRun {
+		for _, site := range a.Sites {
+			state := fw.Evidence(site, ip, ipv6)
+			if state != "absent" && state != "disabled" {
+				wasTracked = true
+				break
+			}
+		}
+	}
+	removed, err := a.Claims.ReleaseAll(ctx, ip, ipv6)
 	if err != nil {
 		return ManualResult{}, fmt.Errorf("unban %s: %w", ip, err)
 	}
@@ -143,7 +170,11 @@ func (a *ManualActions) Unban(ctx context.Context, value string) (ManualResult, 
 		a.record("unban", ip)
 	}
 	a.Log.Info().Str("ip", ip).Bool("lifted", removed).Msg("manual unban")
-	return ManualResult{IP: ip, Changed: removed, SyncErr: a.sync(ctx)}, nil
+	var syncErr error
+	if removed || wasTracked {
+		syncErr = a.sync(ctx)
+	}
+	return ManualResult{IP: ip, Changed: removed, SyncErr: syncErr}, nil
 }
 
 // Reconcile runs a full reconcile of every site.

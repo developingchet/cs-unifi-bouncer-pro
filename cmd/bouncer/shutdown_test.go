@@ -2,38 +2,41 @@ package main
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
 	"github.com/rs/zerolog"
 )
 
-// After a signal, shutdown waits for every drain (the final usage-metrics
-// push among them) within the grace period before returning.
-func TestAwaitShutdownWaitsForDrains(t *testing.T) {
+func TestShutdownWaitsForAllDrains(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	done := make(chan error, 1)
-	done <- nil
-	webhooks := make(chan struct{})
-	close(webhooks)
-	metricsPush := make(chan struct{})
-	pushed := make(chan struct{})
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		close(pushed)
-		close(metricsPush)
-	}()
-
-	cfg := &config.Config{ShutdownGracePeriod: 5 * time.Second}
-	if err := awaitShutdown(ctx, cfg, done, zerolog.Nop(), webhooks, metricsPush); err != nil {
-		t.Fatalf("awaitShutdown: %v", err)
+	defer cancel()
+	var workers sync.WaitGroup
+	flushed := make(chan struct{})
+	workers.Go(func() { <-ctx.Done(); time.Sleep(20 * time.Millisecond); close(flushed) })
+	recorder := make(chan struct{})
+	go func() { <-flushed; time.Sleep(20 * time.Millisecond); close(recorder) }()
+	saved := false
+	save := func() error {
+		select {
+		case <-recorder:
+			saved = true
+		default:
+			t.Error("saved before drain")
+		}
+		return nil
 	}
-	select {
-	case <-pushed:
-	default:
-		t.Fatal("awaitShutdown returned before the metrics drain finished")
+	if !stopWorkers(cancel, &workers, nil, recorder, save, 5*time.Second, zerolog.Nop()) || !saved {
+		t.Fatal("missing final save")
+	}
+}
+
+func TestShutdownBoundsSave(t *testing.T) {
+	var workers sync.WaitGroup
+	release := make(chan struct{})
+	defer close(release)
+	if stopWorkers(func() {}, &workers, nil, nil, func() error { <-release; return nil }, 20*time.Millisecond, zerolog.Nop()) {
+		t.Fatal("slow save exceeded deadline")
 	}
 }

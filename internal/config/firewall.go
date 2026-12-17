@@ -100,7 +100,7 @@ func (c *Config) validateFirewall() error {
 			return err
 		}
 	}
-	return nil
+	return c.validateRenderedNames()
 }
 
 // checkLegacyGroupNames checks the length of the legacy group names
@@ -240,6 +240,16 @@ func (c *Config) validateCloudflare() error {
 	}
 	if err := checkDuplicatePairs("CLOUDFLARE_ZONE_PAIRS", cloudflarePairs); err != nil {
 		return err
+	}
+	for _, site := range append(PairSites(cloudflarePairs), "") {
+		seen := map[string]string{}
+		for _, pair := range PairsForSite(cloudflarePairs, site) {
+			name := pair.Src + "-" + pair.Dst
+			if prev, dup := seen[name]; dup {
+				return fmt.Errorf("CLOUDFLARE_ZONE_PAIRS name %q collides for %s and %s", name, prev, pair.String())
+			}
+			seen[name] = pair.String()
+		}
 	}
 	if !isHTTPSURL(c.CloudflareIPv4URL) || !isHTTPSURL(c.CloudflareIPv6URL) {
 		return fmt.Errorf("CLOUDFLARE_IPV4_URL and CLOUDFLARE_IPV6_URL must be absolute https:// URLs")

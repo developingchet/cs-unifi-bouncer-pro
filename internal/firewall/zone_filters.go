@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -83,6 +84,9 @@ func (zm *ZoneManager) ensurePortTMLs(ctx context.Context, site string, pairs []
 	}
 	existingByName := make(map[string]controller.TrafficMatchingList, len(existing))
 	for _, t := range existing {
+		if _, dup := existingByName[t.Name]; isFilterTMLName(t.Name) && (dup || t.ID == "") {
+			return nil, fmt.Errorf("ambiguous filter %q or missing ID", t.Name)
+		}
 		existingByName[t.Name] = t
 	}
 
@@ -176,9 +180,15 @@ func (zm *ZoneManager) ensureImmutableFilterTML(ctx context.Context, site, baseN
 	if _, exists := existingByName[baseName]; exists {
 		name = versionedName
 	}
+	if zm.preview {
+		return "planned:" + name, nil
+	}
 	created, err := zm.ctrl.CreateTrafficMatchingList(ctx, site, controller.TrafficMatchingList{Name: name, Type: tmlType, Items: items})
 	if err != nil {
 		return "", fmt.Errorf("create filter TML %s: %w", name, err)
+	}
+	if created.ID == "" {
+		return "", fmt.Errorf("filter %q created without an ID", name)
 	}
 	existingByName[name] = created
 	zm.log.Info().Str("tml", name).Str("id", created.ID).Int("items", len(items)).Msg("created filter TML")
@@ -247,7 +257,8 @@ func classifyIPs(ips []string) (v4, v6 []string) {
 // current pair configuration. IDs handle both base and content-versioned names.
 // A list still referenced by any policy is kept: it may belong to another
 // bouncer instance on the same site, or to a policy awaiting replacement.
-func (zm *ZoneManager) cleanupOrphanedPortTMLs(ctx context.Context, site string, sitePortTMLs map[string]portTMLIDs) {
+func (zm *ZoneManager) cleanupOrphanedPortTMLs(ctx context.Context, site string, sitePortTMLs map[string]portTMLIDs) error {
+	var errs []error
 	expectedIDs := make(map[string]bool, len(sitePortTMLs)*4)
 	for _, ids := range sitePortTMLs {
 		for _, id := range []string{ids.SrcTMLID, ids.DstTMLID, ids.DstIPv4TMLID, ids.DstIPv6TMLID} {
@@ -259,7 +270,7 @@ func (zm *ZoneManager) cleanupOrphanedPortTMLs(ctx context.Context, site string,
 	allTMLs, err := zm.ctrl.ListTrafficMatchingLists(ctx, site)
 	if err != nil {
 		zm.log.Warn().Err(err).Str("site", site).Msg("orphan port TML cleanup: failed to list TMLs")
-		return
+		return err
 	}
 	var candidates []controller.TrafficMatchingList
 	for _, t := range allTMLs {
@@ -268,12 +279,12 @@ func (zm *ZoneManager) cleanupOrphanedPortTMLs(ctx context.Context, site string,
 		}
 	}
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 	policies, err := zm.ctrl.ListZonePolicies(ctx, site)
 	if err != nil {
 		zm.log.Warn().Err(err).Str("site", site).Msg("orphan port TML cleanup: failed to list policies")
-		return
+		return err
 	}
 	referenced := make(map[string]bool)
 	for _, p := range policies {
@@ -286,6 +297,7 @@ func (zm *ZoneManager) cleanupOrphanedPortTMLs(ctx context.Context, site string,
 			continue
 		}
 		if delErr := zm.ctrl.DeleteTrafficMatchingList(ctx, site, t.ID); delErr != nil {
+			errs = append(errs, fmt.Errorf("delete orphaned filter %s: %w", t.Name, delErr))
 			zm.log.Warn().Err(delErr).Str("tml", t.Name).Str("site", site).
 				Msg("failed to delete orphaned block port TML")
 		} else {
@@ -293,4 +305,5 @@ func (zm *ZoneManager) cleanupOrphanedPortTMLs(ctx context.Context, site string,
 				Msg("deleted orphaned block port TML (zone pair removed from config)")
 		}
 	}
+	return errors.Join(errs...)
 }

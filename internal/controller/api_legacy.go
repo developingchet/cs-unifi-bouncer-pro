@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"slices"
 )
@@ -21,7 +22,10 @@ func listFirewallGroups(ctx context.Context, c *unifiClient, site string) ([]Fir
 	for _, raw := range data {
 		var g apiGroup
 		if err := json.Unmarshal(raw, &g); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid legacy listing: %w", err)
+		}
+		if g.ID == "" {
+			return nil, fmt.Errorf("missing ID in legacy listing")
 		}
 		groups = append(groups, FirewallGroup(g))
 	}
@@ -82,7 +86,10 @@ func listFirewallRules(ctx context.Context, c *unifiClient, site string) ([]Fire
 	for _, raw := range data {
 		var r apiRule
 		if err := json.Unmarshal(raw, &r); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid legacy listing: %w", err)
+		}
+		if r.ID == "" {
+			return nil, fmt.Errorf("missing ID in legacy listing")
 		}
 		rules = append(rules, FirewallRule(r))
 	}

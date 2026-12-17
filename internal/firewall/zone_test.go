@@ -105,7 +105,9 @@ func TestZoneManager_KeepsFilterTMLReferencedByAnotherPolicy(t *testing.T) {
 	}})
 	zm := newTestZoneManager(ctrl, store, zoneTestNamer(t))
 
-	zm.cleanupOrphanedPortTMLs(ctx, testSite, nil)
+	if err := zm.cleanupOrphanedPortTMLs(ctx, testSite, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	tmls, err := ctrl.ListTrafficMatchingLists(ctx, testSite)
 	if err != nil || len(tmls) != 1 || tmls[0].ID != "shared" {

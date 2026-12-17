@@ -13,6 +13,8 @@ if [ ! -f "$PROFILE" ]; then
   exit 1
 fi
 
+command -v jq >/dev/null || { echo "ERROR: jq is required" >&2; exit 1; }
+
 # Validate JSON syntax
 if ! jq empty "$PROFILE" 2>/dev/null; then
   echo "ERROR: Invalid JSON in $PROFILE"

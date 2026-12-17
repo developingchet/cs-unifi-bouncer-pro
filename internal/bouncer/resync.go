@@ -68,18 +68,25 @@ func (b *Bouncer) resync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bans, err := b.store.BanList()
+	claimed := make(map[string]struct{})
+	err = storage.WalkBans(b.store, func(_ string, entry storage.BanEntry) {
+		for source := range entry.Claims {
+			claimed[source] = struct{}{}
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("read ban database: %w", err)
 	}
-	missing := b.passingDecisions(unclaimedDecisions(decisions, claimedSources(bans)))
+	missing := b.passingDecisions(unclaimedDecisions(decisions, claimed))
 	if len(missing) == 0 {
 		b.log.Debug().Int("decisions", len(decisions)).Msg("CrowdSec resync: nothing missing")
 		return nil
 	}
-	b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{New: missing}, "resync")
+	if !b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{New: missing}, "resync") {
+		return fmt.Errorf("incomplete decision resync")
+	}
 	if err := b.fwMgr.SyncDirty(ctx, b.cfg.UnifiSites); err != nil {
-		b.log.Warn().Err(err).Msg("SyncDirty after resync failed")
+		return fmt.Errorf("flush resync: %w", err)
 	}
 	b.log.Info().
 		Int("decisions", len(decisions)).
@@ -195,17 +202,6 @@ func decodeDecisionList(dec *json.Decoder) ([]*models.Decision, error) {
 	return decisions, nil
 }
 
-// claimedSources returns every claim source held in the ban database.
-func claimedSources(bans map[string]storage.BanEntry) map[string]struct{} {
-	sources := make(map[string]struct{}, len(bans))
-	for _, entry := range bans {
-		for source := range entry.Claims {
-			sources[source] = struct{}{}
-		}
-	}
-	return sources
-}
-
 // passingDecisions drops the decisions the filter pipeline rejects. A
 // rejected decision never gets a claim, so it is unclaimed on every resync;
 // the rejected sources are remembered so each is filtered (and counted in
@@ -220,7 +216,8 @@ func (b *Bouncer) passingDecisions(unclaimed []*models.Decision) []*models.Decis
 			rejected[source] = struct{}{}
 			continue
 		}
-		if !decision.Filter(d, b.filterCfg, b.log).Passed {
+		res := decision.Filter(d, b.filterCfg, b.log)
+		if !res.Passed || (res.IPv6 && !b.cfg.FirewallEnableIPv6) {
 			rejected[source] = struct{}{}
 			continue
 		}

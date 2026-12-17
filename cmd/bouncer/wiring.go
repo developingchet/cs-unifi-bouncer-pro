@@ -31,11 +31,12 @@ func openStore(cfg *config.Config, log zerolog.Logger) (storage.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := convertLegacyData(store, cfg, log); err != nil {
+	migrations := &migrationStore{Store: store}
+	if err := convertLegacyData(migrations, cfg, log); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
-	rekeyed, err := banstate.CanonicalizeHostPrefixes(store)
+	rekeyed, err := banstate.CanonicalizeHostPrefixes(migrations)
 	if err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("canonicalize stored bans: %w", err)
@@ -44,7 +45,7 @@ func openStore(cfg *config.Config, log zerolog.Logger) (storage.Store, error) {
 		log.Warn().Int("bans", rekeyed).
 			Msg("rekeyed bans stored as /32 or /128 host prefixes under the bare address; UniFi rejects host prefixes, so these bans were not enforced until now")
 	}
-	if err := dropUnbannable(store, cfg, log); err != nil {
+	if err := dropUnbannable(migrations, cfg, log); err != nil {
 		_ = store.Close()
 		return nil, err
 	}

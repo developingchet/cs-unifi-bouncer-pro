@@ -182,3 +182,18 @@ func sameMembers(a, b map[string]struct{}) bool {
 	}
 	return true
 }
+
+func (s *IPSet) pendingAdds() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.dirty {
+		return 0
+	}
+	n := 0
+	for ip := range s.members {
+		if _, ok := s.lastFlushed[ip]; !ok {
+			n++
+		}
+	}
+	return n
+}

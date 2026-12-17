@@ -27,7 +27,7 @@ It turns CrowdSec ban decisions into UniFi firewall objects, so malicious addres
 - **Several ban sources**: CrowdSec decisions, plain-text blocklist URLs, [borestad/blocklist-abuseipdb](https://github.com/borestad/blocklist-abuseipdb) lists with country filters, and manual `ban`/`unban` commands; an address stays banned while any source claims it
 - **Cloudflare whitelist**: optional ALLOW policies for Cloudflare's published ranges, kept ahead of the block policies
 - **Filtering**: origin, scenario, scope, private-address and whitelist filters, minimum durations and per-scenario duration overrides
-- **Observability**: 28 Prometheus metrics, liveness and readiness endpoints, CrowdSec usage metrics, a ban history audit trail and webhook alerts
+- **Observability**: Prometheus metrics, liveness and readiness endpoints, CrowdSec usage metrics, a ban history audit trail and webhook alerts
 - **Hardened image**: distroless, runs as UID 65532 with a read-only root filesystem and a seccomp profile; releases are Cosign-signed with an SBOM
 
 ---
@@ -77,7 +77,7 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status ip 203.0.113.42
 CrowdSec must be reachable from the bouncer container: either attach it to the same Docker network under the `crowdsec` name used by the default LAPI URL, or set `CROWDSEC_LAPI_URL` and uncomment its line in the compose file.
 
 The compose file runs `latest`. To run a specific release instead, set
-`BOUNCER_IMAGE` in `.env`, for example to `developingchet/cs-unifi-bouncer-pro:2.4.2`
+`BOUNCER_IMAGE` in `.env`, for example to `developingchet/cs-unifi-bouncer-pro:2.5.0`
 or to an `@sha256:` digest that `cosign verify` reported.
 
 For the full setup guide including advanced configuration, multi-site deployments,
@@ -152,15 +152,18 @@ See [Firewall mode details](docs/CONFIGURATION.md#firewall-mode-details) for how
 | `healthcheck` | Probe `/healthz` on `HEALTH_ADDR`; exit 0 if it answers. Used by the Docker `HEALTHCHECK` |
 | `validate` | Validate the configuration and print a summary; no network calls |
 | `diagnose` | Check the configuration, LAPI reachability (`--lapi-auth` also checks the key), the controller, the UniFi Network version and each site's firewall mode and zones |
-| `status`, `status bans`, `status ip <IP>`, `status history` | Inspect the ban database. Works while the daemon runs when executed inside its container |
+| `status [--json]` | Inspect local ban counts, import timestamps and per-site writes |
+| `status ip <IP-or-CIDR> [--json]` | Explain exact and covering bans, claim expiries, site placement and exact history |
+| `status bans`, `status history` | Inspect the full list or history from a consistent database snapshot |
 | `status sync` | Show the running daemon's dirty shards, bans not yet enforced, circuit breaker state and last complete sync (`--json` for the raw answer) |
+| `reconcile --dry-run` | Preview address and policy changes per site as JSON using read-only listings |
 | `reconcile` | Reconcile UniFi against the ban database once, then exit |
 | `ban <IP>` | Ban an address on every configured site; `--duration` defaults to `24h`, `0` means `BAN_TTL` |
 | `unban <IP>` | Release every claim on an address and remove it from every configured site |
 | `drain` | Remove every managed firewall object from UniFi; requires `--force` or `--dry-run` |
 | `version` | Print version, commit and build date |
 
-`reconcile`, `ban` and `unban` work while the daemon runs: inside its container they ask the daemon to do the work through `HEALTH_ADDR`, the same way `status` reads its snapshot. With the daemon stopped they open the database directly. Manual bans and unbans are recorded in the history with origin `manual`.
+Inside the running container, `reconcile`, `ban` and `unban` use the daemon's control API. With the daemon stopped they open the database directly. A dry-run CLI refuses live ban and unban handoff. Use `reconcile --dry-run` before recovery or cleanup to check site selection and proposed removals. If a write is queued or partial, the CLI returns an error. Check `status sync` and `status ip` before assuming coverage.
 
 ```bash
 docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro ban 203.0.113.42 --duration 1h
@@ -199,7 +202,7 @@ zone_discovery[default]  PASS    3 zones found
 
 `diagnose` exits 1 when a check fails; `WARN` rows (an unreadable Network version, an unexpected LAPI status) do not fail it. `validate` prints the resolved values (`firewall_mode`, `zone_pairs`, `egress_zone_pairs`, with one row per site when a setting has [site prefixes](docs/CONFIGURATION.md#pairs-for-one-site), `cloudflare_zone_pairs` when the whitelist is on, `sites`, `ban_ttl`, `shard_capacity`, `cb_threshold`, `cb_reset_interval`, the URLs and listen addresses) and exits 1 on an invalid configuration.
 
-`status` run inside the container reads a consistent snapshot that the daemon serves on `HEALTH_ADDR` at `/status/db`; with the daemon stopped it opens the database directly. `status sync`, `ban`, `unban` and `reconcile` use `/status/sync` and `/control/*` on the same address, guarded by the same token (see [DESIGN.md](docs/DESIGN.md#health-endpoints)). `ban` applies the same guards as CrowdSec decisions: it refuses private, loopback and link-local addresses, anything covered by `BLOCK_WHITELIST`, and ranges broader than /8 (IPv4) or /32 (IPv6). `drain` deletes the policies or rules first, then the shard objects and their database records, and finally the Cloudflare whitelist policies and lists.
+Inside the container, `status` and `status ip` query `/status/query` using the local status token. Full listings, history and reconciliation previews use `/status/db` for a consistent copy when the database is locked. With the daemon stopped, queries open the local database read-only. `status sync`, `ban`, `unban` and `reconcile` use `/status/sync` and `/control/*` on the same address, guarded by the same token (see [DESIGN.md](docs/DESIGN.md#health-endpoints)). `ban` applies the same guards as CrowdSec decisions: it refuses private, loopback and link-local addresses, anything covered by `BLOCK_WHITELIST`, and ranges broader than /8 (IPv4) or /32 (IPv6). `drain` deletes the policies or rules first, then the shard objects and their database records, and finally the Cloudflare whitelist policies and lists.
 
 ---
 

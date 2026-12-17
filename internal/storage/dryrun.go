@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type dryRunStore struct {
@@ -12,6 +13,12 @@ type dryRunStore struct {
 
 // NewDryRunStore reads existing state without creating or changing the database.
 func NewDryRunStore(dataDir string) (Store, error) {
+	return NewDryRunStoreTimeout(dataDir, 3*time.Second)
+}
+
+// NewDryRunStoreTimeout opens an existing database read-only with timeout,
+// returning an empty in-memory store when no database file exists yet.
+func NewDryRunStoreTimeout(dataDir string, timeout time.Duration) (Store, error) {
 	_, err := os.Stat(filepath.Join(dataDir, "bouncer.db"))
 	if errors.Is(err, os.ErrNotExist) {
 		return &dryRunStore{}, nil
@@ -19,7 +26,7 @@ func NewDryRunStore(dataDir string) (Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	base, err := NewBboltStoreReadOnly(dataDir)
+	base, err := NewBboltStoreReadOnlyTimeout(dataDir, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -115,4 +122,13 @@ func (s *dryRunStore) Close() error {
 		return nil
 	}
 	return s.base.Close()
+}
+
+func (s *dryRunStore) BanUpdate(map[string]BanEntry, []string) error { return nil }
+func (s *dryRunStore) SaveCheckpoint(string, Checkpoint) error       { return nil }
+func (s *dryRunStore) Checkpoints() (map[string]Checkpoint, error) {
+	if s.base == nil {
+		return nil, nil
+	}
+	return s.base.Checkpoints()
 }

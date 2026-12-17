@@ -1,6 +1,7 @@
 package bouncer
 
 import (
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"net/http"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 // that the dirty_shards, unsynced_ips, circuit_breaker_open and
 // last_sync_timestamp_seconds metrics expose.
 type SyncStatus struct {
+	Freshness map[string]storage.Checkpoint `json:"freshness,omitempty"`
 	// StartupSynced is true once the first CrowdSec decision batch has
 	// been applied.
 	StartupSynced bool `json:"startup_synced"`
@@ -36,7 +38,17 @@ func (c *control) syncStatus(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	synced := c.synced != nil && c.synced()
-	writeJSON(w, http.StatusOK, newSyncStatus(state, synced, time.Now()))
+	status := newSyncStatus(state, synced, time.Now())
+	if live := c.state.Load(); live != nil {
+		if store, ok := live.actions.History.(storage.Store); ok {
+			status.Freshness, err = store.Checkpoints()
+			if err != nil {
+				writeJSON(w, 500, ErrorResponse{Error: "freshness unavailable"})
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func newSyncStatus(state metrics.SyncState, synced bool, now time.Time) SyncStatus {

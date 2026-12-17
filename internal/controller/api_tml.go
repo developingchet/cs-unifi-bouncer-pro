@@ -23,7 +23,10 @@ func listTMLs(ctx context.Context, c *unifiClient, siteID string) ([]TrafficMatc
 	for _, raw := range data {
 		var t apiTMLV1Listed
 		if err := json.Unmarshal(raw, &t); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid tml listing: %w", err)
+		}
+		if t.ID == "" {
+			return nil, fmt.Errorf("missing ID in tml listing")
 		}
 		out = append(out, t.model())
 	}
