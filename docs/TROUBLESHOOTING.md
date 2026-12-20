@@ -45,6 +45,7 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro diagnose --lapi-auth
   - [Startup fails: "uses the zone-based firewall, which requires UNIFI_API_KEY"](#startup-fails-uses-the-zone-based-firewall-which-requires-unifi_api_key)
   - [Startup fails: "applies only the zone-based firewall"](#startup-fails-applies-only-the-zone-based-firewall)
   - [Log warns "could not read the UniFi Network version"](#log-warns-could-not-read-the-unifi-network-version)
+  - [Startup fails: "missing ID in policies listing"](#startup-fails-missing-id-in-policies-listing)
   - [Login fails against a self-hosted controller](#login-fails-against-a-self-hosted-controller)
   - [Zone names do not match](#zone-names-do-not-match)
   - [Invalid port in ZONE_PAIRS or CLOUDFLARE_ZONE_PAIRS](#invalid-port-in-zone_pairs-or-cloudflare_zone_pairs)
@@ -575,6 +576,12 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro diagnose
 **Cause:** The bouncer reads the version from the integration API (`/integration/v1/info`) with an API key, or from the site's `stat/sysinfo` with a username and password. The read failed or returned no version, so the bouncer starts as it would on a release that still applies legacy rules.
 
 **Check:** `diagnose` shows the same error in its `unifi_version` row. A controller that is still starting answers 404 for a while; a restart once it is up clears the warning.
+
+### Startup fails: "missing ID in policies listing"
+
+**Cause:** Some UniFi Network releases before 11 list generated firewall policies, such as the `(Return)` policy of a user policy, without an ID. Version 2.5.0 and earlier of the bouncer stop zone discovery when any listed policy has no ID.
+
+**Fix:** Upgrade the bouncer: later versions leave policies without an ID out of discovery and log `skipped zone policies without an ID` at debug level. Upgrading the controller to UniFi Network 11 also resolves it, because Network 11 lists every policy with an ID.
 
 ### Login fails against a self-hosted controller
 

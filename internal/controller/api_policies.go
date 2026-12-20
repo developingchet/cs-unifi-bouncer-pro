@@ -18,15 +18,25 @@ func listZonePoliciesV1(ctx context.Context, c *unifiClient, siteID string) ([]Z
 		return nil, err
 	}
 	out := make([]ZonePolicy, 0, len(data))
+	skipped := 0
 	for _, raw := range data {
 		var p apiV1Policy
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, fmt.Errorf("invalid policies listing: %w", err)
 		}
+		// Some controllers before UniFi Network 11 list generated policies,
+		// such as the return policy of a user policy, without an ID. Nothing
+		// can update or delete them through the API, so leave them out of the
+		// listing instead of failing discovery for the whole site.
 		if p.ID == "" {
-			return nil, fmt.Errorf("missing ID in policies listing")
+			skipped++
+			continue
 		}
 		out = append(out, v1PolicyToModel(p))
+	}
+	if skipped > 0 {
+		c.log.Debug().Str("site_id", siteID).Int("skipped", skipped).
+			Msg("skipped zone policies without an ID")
 	}
 	return out, nil
 }

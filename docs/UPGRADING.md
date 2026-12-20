@@ -1,5 +1,9 @@
 # Upgrading
 
+## Unreleased
+
+- Zone discovery no longer fails when the controller lists a firewall policy without an ID, as some UniFi Network releases before 11 do for generated return policies. Such policies cannot be changed through the API and are left out of discovery. No configuration changes are required.
+
 ## From 2.4 to 2.5
 
 - Build from source with Go 1.27.5 or later. The image builder and CI use the patched toolchain. The service still runs as UID 65532.
