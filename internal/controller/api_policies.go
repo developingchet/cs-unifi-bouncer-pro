@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // --- Zone Policies (integration v1) -----------------------------------------
@@ -24,6 +25,11 @@ func listZonePoliciesV1(ctx context.Context, c *unifiClient, siteID string) ([]Z
 			return nil, fmt.Errorf("invalid policies listing: %w", err)
 		}
 		if p.ID == "" {
+			// Network 10.0.162 lists generated return policies without an ID
+			// or index. They cannot be managed independently of their parent.
+			if p.Index == nil && strings.HasSuffix(p.Name, " (Return)") {
+				continue
+			}
 			return nil, fmt.Errorf("missing ID in policies listing")
 		}
 		out = append(out, v1PolicyToModel(p))

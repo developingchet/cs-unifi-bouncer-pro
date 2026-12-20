@@ -2,6 +2,10 @@
 
 Common issues and solutions for cs-unifi-bouncer-pro.
 
+### `missing ID in policies listing`
+
+UniFi Network 10.0.162 can list generated return policies without an ID or index. The bouncer skips these entries when their names end in ` (Return)`. If the error persists, check the Integration API firewall policy list for other entries with missing IDs. Include a redacted example when reporting the problem.
+
 Most startup failures are printed to stderr as a single line starting with `error:` before the bouncer exits; everything else is a JSON log line. The image has no shell, so commands that need one (`curl`, `grep` on files) run on the host or in a helper container that shares the bouncer's network:
 
 ```bash

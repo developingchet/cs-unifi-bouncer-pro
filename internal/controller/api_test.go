@@ -316,6 +316,37 @@ func TestCreateFirewallRule(t *testing.T) {
 
 // ---- Zone Policies (integration v1) ----------------------------------------
 
+func TestListZonePoliciesMissingID(t *testing.T) {
+	index := 42
+	for _, tc := range []struct {
+		name    string
+		policy  apiV1Policy
+		wantErr bool
+	}{
+		{"generated return", apiV1Policy{Name: "Example (Return)"}, false},
+		{"indexed return", apiV1Policy{Name: "Example (Return)", Index: &index}, true},
+		{"ordinary", apiV1Policy{Name: "Example"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := makeV1Page(apiV1Policy{ID: "first"}, tc.policy, apiV1Policy{ID: "last", Name: "Other (Return)"})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(body)
+			}))
+			defer srv.Close()
+			got, err := listZonePoliciesV1(t.Context(), newTestClient(srv.URL, "api-key"), testSiteUUID)
+			if tc.wantErr {
+				if err == nil || err.Error() != "missing ID in policies listing" {
+					t.Fatalf("expected missing ID error, got %v", err)
+				}
+				return
+			}
+			if err != nil || len(got) != 2 || got[0].ID != "first" || got[1].ID != "last" {
+				t.Fatalf("expected both addressable policies in order, got %+v, err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestListZonePolicies(t *testing.T) {
 	const siteID = testSiteUUID
 	expectedPath := fmt.Sprintf("/proxy/network/integration/v1/sites/%s/firewall/policies", siteID)

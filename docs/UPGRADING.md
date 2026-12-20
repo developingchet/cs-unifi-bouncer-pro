@@ -1,5 +1,9 @@
 # Upgrading
 
+## Unreleased
+
+Zone policy discovery now skips entries with no ID, no index and a name ending in ` (Return)`. No configuration changes are required.
+
 ## From 2.4 to 2.5
 
 - Build from source with Go 1.27.5 or later. The image builder and CI use the patched toolchain. The service still runs as UID 65532.
