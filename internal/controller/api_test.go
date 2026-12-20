@@ -316,6 +316,34 @@ func TestCreateFirewallRule(t *testing.T) {
 
 // ---- Zone Policies (integration v1) ----------------------------------------
 
+func TestListZonePoliciesSkipsPoliciesWithoutID(t *testing.T) {
+	index := 42
+	for _, tc := range []struct {
+		name   string
+		policy apiV1Policy
+	}{
+		{"generated return policy", apiV1Policy{Name: "Allow LAN (Return)", Enabled: true}},
+		{"indexed policy", apiV1Policy{Name: "Allow LAN", Index: &index}},
+		{"unnamed policy", apiV1Policy{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := makeV1Page(apiV1Policy{ID: "first", Name: "First"}, tc.policy, apiV1Policy{ID: "last", Name: "Last"})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(body)
+			}))
+			defer srv.Close()
+
+			got, err := listZonePoliciesV1(t.Context(), newTestClient(srv.URL, "api-key"), testSiteUUID)
+			if err != nil {
+				t.Fatalf("listZonePoliciesV1: %v", err)
+			}
+			if len(got) != 2 || got[0].ID != "first" || got[1].ID != "last" {
+				t.Fatalf("expected the two policies with IDs in order, got %+v", got)
+			}
+		})
+	}
+}
+
 func TestListZonePolicies(t *testing.T) {
 	const siteID = testSiteUUID
 	expectedPath := fmt.Sprintf("/proxy/network/integration/v1/sites/%s/firewall/policies", siteID)
