@@ -43,6 +43,7 @@ docker-compose.local.yml
 docker-compose.secrets.yml
 .vscode/
 .idea/
+.serena/
 *.sublime-project
 *.sublime-workspace
 *.swp
