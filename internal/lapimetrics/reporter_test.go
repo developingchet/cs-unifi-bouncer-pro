@@ -365,7 +365,6 @@ func TestPush_PayloadStructure(t *testing.T) {
 	}
 }
 
-// TestPush_UserAgentHeader verifies the User-Agent header.
 // The reported window is the time the counts cover: since startup or the last
 // delivery, including the time before a push that failed.
 func TestPush_WindowCoversCountedTime(t *testing.T) {
@@ -399,6 +398,7 @@ func TestPush_WindowCoversCountedTime(t *testing.T) {
 	}
 }
 
+// TestPush_UserAgentHeader verifies the User-Agent header.
 func TestPush_UserAgentHeader(t *testing.T) {
 	var capturedUserAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
