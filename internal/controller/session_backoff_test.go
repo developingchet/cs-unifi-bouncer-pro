@@ -3,9 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -378,5 +380,30 @@ func TestInitialAuthDoesNotWaitOutLongLimits(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(logins); got != 1 {
 		t.Fatalf("logins = %d, want 1", got)
+	}
+}
+
+// A login answered with a 404 or 5xx, as a starting console does, is an
+// ErrHTTPStatus: not a refusal of the credentials, and not an ErrNotFound,
+// which would report the object of the interrupted request as gone.
+func TestFailedLoginKeepsItsHTTPStatus(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusBadGateway} {
+		srv, _ := loginServer(t, func(*http.Request) (int, http.Header) { return code, nil })
+		sm := newBackoffSession(t, srv, &fakeClock{t: time.Unix(1_700_000_000, 0)})
+		for _, attempt := range []string{"failed", "deferred"} {
+			err := sm.EnsureAuth(context.Background())
+			var status *ErrHTTPStatus
+			if !errors.As(err, &status) || status.Code != code {
+				t.Fatalf("%s login: %T %v, want an ErrHTTPStatus with %d", attempt, err, err, code)
+			}
+			var missing *ErrNotFound
+			var rejected *ErrUnauthorized
+			if errors.As(err, &missing) || errors.As(err, &rejected) {
+				t.Errorf("%s login: %v also reads as a missing object or refused credentials", attempt, err)
+			}
+			if want := fmt.Sprintf("login at /api/auth/login: UniFi API returned HTTP %d", code); !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("%s login: error %q does not end in %q", attempt, err, want)
+			}
+		}
 	}
 }

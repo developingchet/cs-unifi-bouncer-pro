@@ -179,6 +179,9 @@ type ErrHTTPStatus struct {
 }
 
 func (e *ErrHTTPStatus) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("UniFi API returned HTTP %d", e.Code)
+	}
 	return fmt.Sprintf("UniFi API returned HTTP %d: %s", e.Code, e.Body)
 }
 

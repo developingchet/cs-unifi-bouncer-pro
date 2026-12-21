@@ -124,7 +124,8 @@ func (sm *ShardManager) createBackoffRemaining(shard *Shard) time.Duration {
 
 // createUnavailable reports whether a create failed because the controller was
 // unreachable, restarting or rate limiting, which says nothing about whether it
-// accepts the object.
+// accepts the object. An ErrHTTPStatus with a 404 comes from a login that the
+// console answers while it starts.
 func createUnavailable(err error) bool {
 	var (
 		transport    *url.Error
@@ -134,7 +135,7 @@ func createUnavailable(err error) bool {
 		rateLimited  *controller.ErrRateLimit
 	)
 	return errors.As(err, &transport) || errors.As(err, &notFound) || errors.As(err, &unauthorized) ||
-		errors.As(err, &rateLimited) || (errors.As(err, &status) && status.Code >= http.StatusInternalServerError)
+		errors.As(err, &rateLimited) || (errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code >= http.StatusInternalServerError))
 }
 
 // recordCreateFailure counts a failed create and schedules the next attempt.
