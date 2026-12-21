@@ -34,6 +34,8 @@ type Reporter struct {
 	mu        sync.Mutex
 	blocked   map[originKey]int64
 	processed int64
+	// windowStart is when the counts began: startup or the last delivery.
+	windowStart time.Time
 }
 
 type originKey struct {
@@ -50,12 +52,14 @@ func NewReporter(lapiURL, apiKey, version string, interval time.Duration, client
 			Msg("LAPI_METRICS_PUSH_INTERVAL below minimum; clamping to 10m")
 		interval = minInterval
 	}
+	now := time.Now()
 	return &Reporter{
 		lapiURL:     lapiURL,
 		apiKey:      apiKey,
 		version:     version,
 		interval:    interval,
-		startupTime: time.Now(),
+		startupTime: now,
+		windowStart: now,
 		log:         log,
 		httpClient:  client,
 		blocked:     make(map[originKey]int64),
@@ -115,26 +119,29 @@ func (r *Reporter) Run(ctx context.Context) {
 // push snapshots and resets counters, then POSTs them to the LAPI.
 func (r *Reporter) push(ctx context.Context) error {
 	// Snapshot and reset under lock.
+	now := time.Now()
 	r.mu.Lock()
 	blocked := r.blocked
 	processed := r.processed
+	// The window reaches back to the last delivery, so it also covers the
+	// counts a failed push left behind.
+	window := max(now.Sub(r.windowStart).Round(time.Second), time.Second)
 	r.blocked = make(map[originKey]int64)
 	r.processed = 0
 	r.mu.Unlock()
 	delivered := false
 	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		if delivered {
+			r.windowStart = now
 			return
 		}
-		r.mu.Lock()
 		for key, count := range blocked {
 			r.blocked[key] += count
 		}
 		r.processed += processed
-		r.mu.Unlock()
 	}()
-
-	now := time.Now()
 
 	// Build per-origin blocked metrics (only entries with count > 0).
 	type metricEntry struct {
@@ -204,7 +211,7 @@ func (r *Reporter) push(ctx context.Context) error {
 				Metrics: []metricsBucket{
 					{
 						Meta: bucketMeta{
-							WindowSizeSeconds: int64(r.interval.Seconds()),
+							WindowSizeSeconds: int64(window.Seconds()),
 							UtcNowTimestamp:   now.Unix(),
 						},
 						Items: metricItems,

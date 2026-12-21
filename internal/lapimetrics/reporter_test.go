@@ -366,6 +366,39 @@ func TestPush_PayloadStructure(t *testing.T) {
 }
 
 // TestPush_UserAgentHeader verifies the User-Agent header.
+// The reported window is the time the counts cover: since startup or the last
+// delivery, including the time before a push that failed.
+func TestPush_WindowCoversCountedTime(t *testing.T) {
+	capture := &captureHandler{}
+	fail := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		capture.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	r := newTestReporter(t, srv, 30*time.Minute)
+	r.windowStart = time.Now().Add(-45 * time.Minute)
+	if err := r.push(context.Background()); err == nil {
+		t.Fatal("push succeeded against a failing LAPI")
+	}
+	fail = false
+	for range 2 {
+		if err := r.push(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var windows []float64
+	for _, req := range capture.requests {
+		windows = append(windows, req.Metrics[0].Meta["window_size_seconds"].(float64))
+	}
+	if len(windows) != 2 || windows[0] < 2700 || windows[0] > 2760 || windows[1] < 1 || windows[1] > 60 {
+		t.Fatalf("windows = %v seconds, want about 2700, then a few", windows)
+	}
+}
+
 func TestPush_UserAgentHeader(t *testing.T) {
 	var capturedUserAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
