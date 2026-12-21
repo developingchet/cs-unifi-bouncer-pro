@@ -389,7 +389,7 @@ func (m *managerImpl) pruneEmptyTailShards(ctx context.Context, site string, v4,
 					break pruneLoop // stop pruning on error to avoid orphaning the group
 				}
 			case "zone":
-				err := errors.Join(m.zoneMgr.DeletePoliciesForShard(ctx, site, e.ipv6, shardIdx),
+				err := errors.Join(m.zoneMgr.DeletePoliciesForShard(ctx, site, unifiID, e.ipv6, shardIdx),
 					m.deleteConvertedRulesForList(ctx, site, unifiID))
 				if err != nil {
 					m.noteRateLimit(err)

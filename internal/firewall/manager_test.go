@@ -197,7 +197,7 @@ func TestOrphanCleanupForgetsDeletedObjects(t *testing.T) {
 				t.Fatalf("other site's record removed: %+v, %v", rec, err)
 			}
 			if mode == "legacy" {
-				if err := impl.legacyMgr.DeleteRules(ctx, testSite); err != nil {
+				if err := impl.legacyMgr.DeleteRules(ctx, testSite, map[string]struct{}{groupID: {}}); err != nil {
 					t.Fatalf("drain after the cleanup: %v", err)
 				}
 			}

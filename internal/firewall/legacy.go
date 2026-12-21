@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -276,12 +277,28 @@ func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired co
 	return true, nil
 }
 
+// ownsRecordedRule reports whether r, the rule recorded as name, is still the
+// bouncer's: it has that name, or was only renamed in the UniFi UI and still
+// has a block action, the managed or no description (the classic API does not
+// store descriptions), and one of groupIDs as its only source.
+func (lm *LegacyManager) ownsRecordedRule(r controller.FirewallRule, name string, groupIDs map[string]struct{}) bool {
+	if r.Name == name {
+		return true
+	}
+	if (r.Action != "drop" && r.Action != "reject") || (r.Description != "" && r.Description != lm.cfg.Description) ||
+		len(r.SrcFirewallGroupIDs) != 1 || r.SrcFirewallGroupIDs[0] == "" {
+		return false
+	}
+	_, own := groupIDs[r.SrcFirewallGroupIDs[0]]
+	return own
+}
+
 // resolveRuleID returns the ID of the listed rule that is desired, preferring
 // the cached ID and adopting an uncached rule with its name. A rule renamed in
-// the UniFi UI is still the bouncer's own when it has the cached ID, a block
-// action, the shard's group as its only source, and the managed or no
-// description; any other rule under the cached ID is left alone. It returns ""
-// when no such rule is listed.
+// the UniFi UI is still the bouncer's own when ownsRecordedRule accepts it; any
+// other rule under the cached ID is left alone and its record is dropped, so
+// that nothing deletes it by that record. It returns "" when no such rule is
+// listed.
 func (lm *LegacyManager) resolveRuleID(site string, desired controller.FirewallRule,
 	existingByID map[string]controller.FirewallRule,
 ) (string, error) {
@@ -316,11 +333,12 @@ func (lm *LegacyManager) resolveRuleID(site string, desired controller.FirewallR
 	if renamed.ID == "" {
 		return "", nil
 	}
-	if cached.Mode != "legacy" || (renamed.Action != "drop" && renamed.Action != "reject") ||
-		(renamed.Description != "" && renamed.Description != lm.cfg.Description) ||
-		!slices.Equal(renamed.SrcFirewallGroupIDs, desired.SrcFirewallGroupIDs) {
+	if cached.Mode != "legacy" || !lm.ownsRecordedRule(renamed, name, map[string]struct{}{desired.SrcFirewallGroupIDs[0]: {}}) {
 		lm.log.Warn().Str("rule", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
 			Msg("legacy rule was renamed and changed outside the bouncer; creating a new one")
+		if err := deleteCachedPolicy(lm.store, site, name); err != nil {
+			return "", fmt.Errorf("drop the record of rule %s: %w", name, err)
+		}
 		return "", nil
 	}
 	lm.log.Warn().Str("rule", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
@@ -394,10 +412,11 @@ func (lm *LegacyManager) EnsureRuleForShard(ctx context.Context, site, groupID s
 }
 
 // DeleteRuleForShard deletes the firewall rule of the shard whose group,
-// groupID, is about to be deleted by a prune or drain. Besides the recorded
-// rule it deletes any other rule of the bouncer's that still uses the group
-// (see deleteGroupRules), since the controller refuses to delete a group a
-// rule references.
+// groupID, is about to be deleted by a prune or drain. A recorded rule that has
+// become the user's (see ownsRecordedRule) is kept and only its record is
+// dropped. Besides the recorded rule it deletes any other rule of the
+// bouncer's that still uses the group (see deleteGroupRules), since the
+// controller refuses to delete a group a rule references.
 func (lm *LegacyManager) DeleteRuleForShard(ctx context.Context, site, groupID string, ipv6 bool, shardIdx int) error {
 	lm.opMu.Lock()
 	defer lm.opMu.Unlock()
@@ -414,21 +433,58 @@ func (lm *LegacyManager) DeleteRuleForShard(ctx context.Context, site, groupID s
 		return fmt.Errorf("lookup policy %s: %w", ruleName, lookupErr)
 	}
 
+	recorded := existing != nil && existing.UnifiID != ""
+	if !recorded && groupID == "" {
+		return nil
+	}
+	rules, err := lm.ctrl.ListFirewallRules(controller.FreshListing(ctx), site)
+	if err != nil {
+		return fmt.Errorf("list firewall rules: %w", err)
+	}
+
 	deletedID := ""
-	if existing != nil && existing.UnifiID != "" {
-		if err := lm.ctrl.DeleteFirewallRule(ctx, site, existing.UnifiID); err != nil {
-			return fmt.Errorf("delete legacy rule %s: %w", ruleName, err)
+	if recorded {
+		deleted, err := lm.deleteRecordedRule(ctx, site, ruleName, existing.UnifiID, rules, map[string]struct{}{groupID: {}})
+		if err != nil {
+			return err
 		}
 		if err := deleteCachedPolicy(lm.store, site, ruleName); err != nil {
 			lm.log.Warn().Err(err).Str("rule", ruleName).Msg("failed to delete policy from bbolt")
 		}
-		lm.log.Info().Str("name", ruleName).Msg("deleted legacy firewall rule for pruned shard")
-		deletedID = existing.UnifiID
+		if deleted {
+			lm.log.Info().Str("name", ruleName).Msg("deleted legacy firewall rule for pruned shard")
+			deletedID = existing.UnifiID
+		}
 	}
 	if groupID == "" {
 		return nil
 	}
-	return lm.deleteGroupRules(ctx, site, map[string]bool{groupID: true}, deletedID, false)
+	return lm.deleteGroupRules(ctx, site, rules, map[string]bool{groupID: true}, deletedID, false)
+}
+
+// deleteRecordedRule deletes the rule the database records as name with the
+// given ID, provided rules, a listing taken for this delete, still shows it as
+// the bouncer's. It reports false, having deleted nothing, when the rule is
+// gone or has become the user's; the caller drops the record either way.
+func (lm *LegacyManager) deleteRecordedRule(ctx context.Context, site, name, id string,
+	rules []controller.FirewallRule, groupIDs map[string]struct{},
+) (bool, error) {
+	i := slices.IndexFunc(rules, func(r controller.FirewallRule) bool { return r.ID == id })
+	if i < 0 {
+		return false, nil
+	}
+	if !lm.ownsRecordedRule(rules[i], name, groupIDs) {
+		lm.log.Warn().Str("rule", name).Str("id", id).Str("current_name", rules[i].Name).Str("site", site).
+			Msg("legacy rule was renamed and changed outside the bouncer; keeping it")
+		return false, nil
+	}
+	if err := lm.ctrl.DeleteFirewallRule(ctx, site, id); err != nil {
+		var missing *controller.ErrNotFound
+		if !errors.As(err, &missing) {
+			return false, fmt.Errorf("delete legacy rule %s: %w", name, err)
+		}
+	}
+	return true, nil
 }
 
 // DeleteGroupRules deletes the bouncer's rules that use one of groupIDs, the
@@ -436,24 +492,26 @@ func (lm *LegacyManager) DeleteRuleForShard(ctx context.Context, site, groupID s
 func (lm *LegacyManager) DeleteGroupRules(ctx context.Context, site string, groupIDs map[string]bool, dryRun bool) error {
 	lm.opMu.Lock()
 	defer lm.opMu.Unlock()
-	return lm.deleteGroupRules(ctx, site, groupIDs, "", dryRun)
-}
-
-// deleteGroupRules deletes every rule of the bouncer's whose source group is
-// one of groupIDs, other than skipID, which was just deleted. The orphan sweep
-// in EnsureRules leaves alone a rule whose action or ruleset differs from the
-// current settings, so after FIREWALL_BLOCK_ACTION or LEGACY_RULESET_* has
-// changed, a rule the database has no record of can outlive its shard and
-// keep the controller from deleting the group. Such a rule is the bouncer's
-// when its only source group is one the bouncer is deleting, its action is
-// one the bouncer creates, and it has the managed name prefix with the
-// managed description or none (the classic API does not store descriptions),
-// or a database record. The caller holds opMu.
-func (lm *LegacyManager) deleteGroupRules(ctx context.Context, site string, groupIDs map[string]bool, skipID string, dryRun bool) error {
 	rules, err := lm.ctrl.ListFirewallRules(controller.FreshListing(ctx), site)
 	if err != nil {
 		return fmt.Errorf("list firewall rules: %w", err)
 	}
+	return lm.deleteGroupRules(ctx, site, rules, groupIDs, "", dryRun)
+}
+
+// deleteGroupRules deletes every rule of the bouncer's in rules, a fresh
+// listing, whose source group is one of groupIDs, other than skipID, which was
+// just deleted. The orphan sweep in EnsureRules leaves alone a rule whose
+// action or ruleset differs from the current settings, so after
+// FIREWALL_BLOCK_ACTION or LEGACY_RULESET_* has changed, a rule the database
+// has no record of can outlive its shard and keep the controller from deleting
+// the group. Such a rule is the bouncer's when its only source group is one the
+// bouncer is deleting, its action is one the bouncer creates, and it has the
+// managed name prefix with the managed description or none (the classic API
+// does not store descriptions), or a database record. The caller holds opMu.
+func (lm *LegacyManager) deleteGroupRules(ctx context.Context, site string, rules []controller.FirewallRule,
+	groupIDs map[string]bool, skipID string, dryRun bool,
+) error {
 	var errs []error
 	for _, r := range rules {
 		if r.ID == skipID || len(r.SrcFirewallGroupIDs) != 1 || !groupIDs[r.SrcFirewallGroupIDs[0]] ||
@@ -511,8 +569,10 @@ func (lm *LegacyManager) ownsGroupRule(site string, r controller.FirewallRule) (
 	return lm.ownsRule(site, r)
 }
 
-// DeleteRules removes all managed legacy rules for a site.
-func (lm *LegacyManager) DeleteRules(ctx context.Context, site string) error {
+// DeleteRules removes the recorded legacy rules of a site, whose shard groups
+// are groupIDs. A rule that has become the user's (see ownsRecordedRule) is
+// kept and only its record is dropped.
+func (lm *LegacyManager) DeleteRules(ctx context.Context, site string, groupIDs map[string]struct{}) error {
 	lm.opMu.Lock()
 	defer lm.opMu.Unlock()
 
@@ -520,19 +580,24 @@ func (lm *LegacyManager) DeleteRules(ctx context.Context, site string) error {
 	if err != nil {
 		return err
 	}
+	maps.DeleteFunc(policies, func(_ string, rec storage.PolicyRecord) bool {
+		return rec.Site != site || rec.Mode != "legacy"
+	})
+	if len(policies) == 0 {
+		return nil
+	}
+	rules, err := lm.ctrl.ListFirewallRules(controller.FreshListing(ctx), site)
+	if err != nil {
+		return fmt.Errorf("list firewall rules: %w", err)
+	}
 	var errs []error
-	for name, rec := range policies {
-		if rec.Site != site || rec.Mode != "legacy" {
+	for key, rec := range policies {
+		name := cacheName(key)
+		if _, err := lm.deleteRecordedRule(ctx, site, name, rec.UnifiID, rules, groupIDs); err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		if err := lm.ctrl.DeleteFirewallRule(ctx, site, rec.UnifiID); err != nil {
-			var missing *controller.ErrNotFound
-			if !errors.As(err, &missing) {
-				errs = append(errs, fmt.Errorf("delete legacy rule %s: %w", name, err))
-				continue
-			}
-		}
-		if err := lm.store.DeletePolicy(name); err != nil {
+		if err := lm.store.DeletePolicy(key); err != nil {
 			errs = append(errs, fmt.Errorf("remove legacy rule %s from storage: %w", name, err))
 		}
 	}

@@ -346,7 +346,7 @@ func (m *managerImpl) wireShardManager(site string, ipv6 bool, sm *ShardManager)
 				return fmt.Errorf("delete rule for drained %s shard %d: %w", fam, shardIdx, err)
 			}
 		case "zone":
-			if err := m.zoneMgr.DeletePoliciesForShard(ctx, site, ipv6, shardIdx); err != nil {
+			if err := m.zoneMgr.DeletePoliciesForShard(ctx, site, groupID, ipv6, shardIdx); err != nil {
 				return fmt.Errorf("delete policies for drained %s shard %d: %w", fam, shardIdx, err)
 			}
 			if err := m.deleteConvertedRulesForList(ctx, site, groupID); err != nil {

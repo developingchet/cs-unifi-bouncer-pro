@@ -121,7 +121,7 @@ func (m *managerImpl) Drain(ctx context.Context, sites []string) error {
 		// Converted legacy rules go first: they are recognised by the legacy
 		// rule records that DeleteRules removes.
 		policyErr := errors.Join(m.drainConvertedRules(ctx, site, groupIDs),
-			m.zoneMgr.DeletePolicies(ctx, site), m.legacyMgr.DeleteRules(ctx, site))
+			m.zoneMgr.DeletePolicies(ctx, site, groupIDs), m.legacyMgr.DeleteRules(ctx, site, groupIDs))
 		if policyErr == nil {
 			policyErr = m.drainGroupRules(ctx, site, groupIDs)
 		}

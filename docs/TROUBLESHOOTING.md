@@ -691,7 +691,7 @@ The cleanup requires ownership evidence from the database or a static name prefi
 
 ### Log warns that a policy or rule was renamed and changed
 
-**Symptom:** `zone policy was renamed and changed outside the bouncer; creating a new one`, or the same for a `legacy rule`.
+**Symptom:** `zone policy was renamed and changed outside the bouncer; creating a new one`, or the same for a `legacy rule`. When its shard is pruned or drained, the message ends in `keeping it`.
 
 **Cause:** A block policy or rule of the bouncer's was renamed in the UniFi UI, and its description, action or shard list was changed as well. The bouncer takes it for yours, leaves it alone and creates its own again. An object that was only renamed gets its name back, logged as `restoring its name`.
 

@@ -286,9 +286,9 @@ func (zm *ZoneManager) ensurePolicy(ctx context.Context, site string, desired co
 // resolvePolicyID returns the ID of the listed policy that is desired,
 // preferring the cached ID and adopting an uncached policy with its name and
 // the managed description. A policy renamed in the UniFi UI is still the
-// bouncer's own when it has the cached ID and its description, action and shard
-// list are unchanged; any other policy under the cached ID is left alone. It
-// returns "" when no such policy is listed.
+// bouncer's own when ownsRecordedPolicy accepts it; any other policy under the
+// cached ID is left alone and its record is dropped, so that nothing deletes
+// it by that record. It returns "" when no such policy is listed.
 func (zm *ZoneManager) resolvePolicyID(site string, desired controller.ZonePolicy, existingByID map[string]controller.ZonePolicy) (string, error) {
 	name := desired.Name
 	var renamed controller.ZonePolicy
@@ -319,15 +319,29 @@ func (zm *ZoneManager) resolvePolicyID(site string, desired controller.ZonePolic
 	if renamed.ID == "" {
 		return "", nil
 	}
-	if cached.Mode != "zone" || renamed.Action != "BLOCK" || renamed.Description != zm.cfg.Description ||
-		policyListID(renamed) != policyListID(desired) {
+	if cached.Mode != "zone" || !zm.ownsRecordedPolicy(renamed, name, map[string]struct{}{policyListID(desired): {}}) {
 		zm.log.Warn().Str("policy", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
 			Msg("zone policy was renamed and changed outside the bouncer; creating a new one")
+		if err := deleteCachedPolicy(zm.store, site, name); err != nil {
+			return "", fmt.Errorf("drop the record of zone policy %s: %w", name, err)
+		}
 		return "", nil
 	}
 	zm.log.Warn().Str("policy", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
 		Msg("zone policy was renamed outside the bouncer; restoring its name")
 	return renamed.ID, nil
+}
+
+// ownsRecordedPolicy reports whether p, the policy recorded as name, is still
+// the bouncer's: it has that name, or was only renamed in the UniFi UI and
+// still blocks one of listIDs under the managed description.
+func (zm *ZoneManager) ownsRecordedPolicy(p controller.ZonePolicy, name string, listIDs map[string]struct{}) bool {
+	if p.Name == name {
+		return true
+	}
+	listID := policyListID(p)
+	_, own := listIDs[listID]
+	return own && listID != "" && p.Action == "BLOCK" && p.Description == zm.cfg.Description
 }
 
 // repairPolicy brings current in line with desired. It reports gone when the
