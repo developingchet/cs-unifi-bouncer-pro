@@ -18,17 +18,17 @@ func (zm *ZoneManager) isStagedPolicy(p controller.ZonePolicy) bool {
 		p.Description == zm.cfg.Description && listed
 }
 
-// cleanupStagedPolicies settles the staged copies a replacement left behind.
-// A staged copy is the only block on its shard while the replacement is
-// incomplete, so it is deleted only when it has become redundant:
+// cleanupStagedPolicies deletes the staged copies interrupted replacements
+// left behind. A staged copy is the only block on its shard while its
+// replacement is incomplete, so this runs only once every active shard has all
+// the block policies the configuration calls for. Each copy is then redundant,
+// also one staged for ports or a zone pair the configuration no longer has.
 //
-//   - a block policy under its own name now covers the same group, zones, IP
-//     version and filters, which means the replacement completed; or
-//   - its group is not one of owned, so there is no shard left to block.
-//
-// Any other staged copy stays and is reused when the replacement is retried.
+// The exception is a shard in draining, whose policies are no longer ensured
+// but whose addresses may not have reached their new shard yet: its copy stays
+// unless a policy under its own name covers the same traffic.
 // existingByID is the site's current policy list and is kept up to date.
-func (zm *ZoneManager) cleanupStagedPolicies(ctx context.Context, site string, owned map[string]bool,
+func (zm *ZoneManager) cleanupStagedPolicies(ctx context.Context, site string, draining map[string]bool,
 	existingByID map[string]controller.ZonePolicy,
 ) error {
 	var errs []error
@@ -37,7 +37,7 @@ func (zm *ZoneManager) cleanupStagedPolicies(ctx context.Context, site string, o
 			continue
 		}
 		covered := coveredByNamedPolicy(staged, existingByID)
-		if !covered && owned[policyListID(staged)] {
+		if !covered && draining[policyListID(staged)] {
 			continue
 		}
 		if err := zm.deleteStagedPolicy(ctx, site, staged, existingByID); err != nil {
@@ -67,17 +67,22 @@ func coveredByNamedPolicy(staged controller.ZonePolicy, existingByID map[string]
 	return false
 }
 
-// ownedGroupIDs returns the controller IDs of the shards of both families
-// that currently exist.
-func ownedGroupIDs(v4Shards, v6Shards *ShardManager) map[string]bool {
+// drainingGroupIDs returns the controller IDs of the shards of both families
+// that are being merged away and still have their block policies. Those are
+// deleted only after the addresses were written to another shard.
+func drainingGroupIDs(v4Shards, v6Shards *ShardManager) map[string]bool {
 	ids := make(map[string]bool)
 	for _, sm := range []*ShardManager{v4Shards, v6Shards} {
 		if sm == nil {
 			continue
 		}
-		for _, ref := range sm.OwnedRefs() {
-			ids[ref.ID] = true
+		sm.mu.RLock()
+		for _, s := range sm.fam.Shards {
+			if s.State == ShardStateDraining && !s.onDrainedFired {
+				ids[s.ID] = true
+			}
 		}
+		sm.mu.RUnlock()
 	}
 	return ids
 }

@@ -94,7 +94,7 @@ func (m *managerImpl) Drain(ctx context.Context, sites []string) error {
 					Msg("[DRY-RUN] would delete shard group")
 				drainedShards++
 			}
-			if err := m.drainZoneExtras(ctx, site); err != nil {
+			if err := m.drainZoneExtras(ctx, site, groupIDs); err != nil {
 				drainErrors = append(drainErrors, err)
 			}
 			if err := m.drainConvertedRules(ctx, site, groupIDs); err != nil {
@@ -129,7 +129,7 @@ func (m *managerImpl) Drain(ctx context.Context, sites []string) error {
 			drainErrors = append(drainErrors, fmt.Errorf("delete policies for site %s: %w", site, policyErr))
 			continue
 		}
-		if err := m.drainZoneExtras(ctx, site); err != nil {
+		if err := m.drainZoneExtras(ctx, site, groupIDs); err != nil {
 			drainErrors = append(drainErrors, err)
 			continue
 		}
@@ -188,13 +188,17 @@ func (m *managerImpl) drainGroupRules(ctx context.Context, site string, groupIDs
 }
 
 // drainZoneExtras removes, or with dry-run previews, the zone-mode objects
-// that the policy cache does not track: staged policy copies and the per-pair
-// filter lists. Legacy sites have none.
-func (m *managerImpl) drainZoneExtras(ctx context.Context, site string) error {
+// that the policy cache does not track: block policies of the drained lists
+// without a record, staged policy copies and the per-pair filter lists. Legacy
+// sites have none.
+func (m *managerImpl) drainZoneExtras(ctx context.Context, site string, groupIDs map[string]struct{}) error {
 	if m.cachedMode(site) != "zone" {
 		return nil
 	}
 	var errs []error
+	if err := m.zoneMgr.DeleteListPolicies(ctx, site, groupIDs, m.cfg.DryRun); err != nil {
+		errs = append(errs, err)
+	}
 	if _, err := m.zoneMgr.DeleteStagedPolicies(ctx, site, m.cfg.DryRun); err != nil {
 		errs = append(errs, err)
 	}
