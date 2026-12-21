@@ -191,6 +191,14 @@ func (s *FakeUnifiServer) APIKey() string {
 	return s.validAPIKey
 }
 
+// ExpireSessions ends every session, so requests carrying their cookies get a
+// 401 until the client logs in again.
+func (s *FakeUnifiServer) ExpireSessions() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.sessions)
+}
+
 // Close shuts down the server.
 func (s *FakeUnifiServer) Close() { s.srv.Close() }
 
@@ -550,14 +558,20 @@ func (s *FakeUnifiServer) handleGroups(w http.ResponseWriter, r *http.Request, b
 			return
 		}
 		g.ID = id
+		found := false
 		s.mu.Lock()
 		for i, existing := range s.groups[site] {
 			if existing.ID == id {
 				s.groups[site][i] = g
+				found = true
 				break
 			}
 		}
 		s.mu.Unlock()
+		if !found {
+			writeLegacyIDInvalid(w)
+			return
+		}
 		writeLegacyResp(w)
 
 	case http.MethodDelete:
@@ -578,6 +592,13 @@ func (s *FakeUnifiServer) handleGroups(w http.ResponseWriter, r *http.Request, b
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// writeLegacyIDInvalid answers a write to an ID the site does not hold, as the
+// classic API does.
+func writeLegacyIDInvalid(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]any{
+		"meta": map[string]string{"rc": "error", "msg": "api.err.IdInvalid"}, "data": []any{}})
 }
 
 func (s *FakeUnifiServer) handleRules(w http.ResponseWriter, r *http.Request, body []byte, site, id string) {
@@ -613,14 +634,20 @@ func (s *FakeUnifiServer) handleRules(w http.ResponseWriter, r *http.Request, bo
 			return
 		}
 		ru.ID = id
+		found := false
 		s.mu.Lock()
 		for i, existing := range s.rules[site] {
 			if existing.ID == id {
 				s.rules[site][i] = ru
+				found = true
 				break
 			}
 		}
 		s.mu.Unlock()
+		if !found {
+			writeLegacyIDInvalid(w)
+			return
+		}
 		writeLegacyResp(w)
 
 	case http.MethodDelete:
