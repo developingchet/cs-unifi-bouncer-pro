@@ -49,6 +49,30 @@ func TestChangedSettingsIgnoresDiscoveredSites(t *testing.T) {
 	}
 }
 
+// The daemon sorts UNIFI_SITES and drops duplicates when it starts.
+func TestChangedSettingsComparesSitesAsSet(t *testing.T) {
+	load := func(sites string) *Config {
+		t.Helper()
+		cfg, err := loadWith(t, map[string]string{"UNIFI_SITES": sites})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	running := load("home,default,home")
+	running.UnifiSites = []string{"default", "home"}
+	if got := ChangedSettings(running, load("home,default,home")); len(got) != 0 {
+		t.Errorf("ChangedSettings = %q for the same sites in another order, want none", got)
+	}
+	reloaded := load("home,branch")
+	if got := ChangedSettings(running, reloaded); !reflect.DeepEqual(got, []string{"UNIFI_SITES"}) {
+		t.Errorf("ChangedSettings = %q for other sites, want UNIFI_SITES", got)
+	}
+	if !reflect.DeepEqual(reloaded.UnifiSites, []string{"home", "branch"}) {
+		t.Errorf("the comparison reordered the reloaded sites: %q", reloaded.UnifiSites)
+	}
+}
+
 func TestCloudflareZonePairsFromFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "cloudflare_zone_pairs")
 	if err := os.WriteFile(file, []byte("# reverse proxy\nExternal->Dmz:80,443@10.0.5.251\nExternal->Internal\n"), 0600); err != nil {

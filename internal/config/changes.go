@@ -23,11 +23,20 @@ func ChangedSettings(running, reloaded *Config, except ...string) []string {
 		if name == "UNIFI_SITES" && running.UnifiSitesAuto {
 			continue
 		}
+		if name == "UNIFI_SITES" && slices.Equal(siteSet(running.UnifiSites), siteSet(reloaded.UnifiSites)) {
+			continue
+		}
 		if !reflect.DeepEqual(rv.Field(i).Interface(), nv.Field(i).Interface()) {
 			changed = append(changed, name)
 		}
 	}
 	return changed
+}
+
+// siteSet returns sites sorted and without duplicates, the form the daemon
+// keeps its own list in.
+func siteSet(sites []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(sites)))
 }
 
 // settingName returns the environment variable a Config field is read from:
