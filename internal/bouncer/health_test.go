@@ -79,6 +79,9 @@ func TestHealth_ReadyzLAPIStatus(t *testing.T) {
 					http.Error(w, "bad readiness request", http.StatusBadRequest)
 					return
 				}
+				if r.Method != http.MethodHead {
+					t.Errorf("method = %s, want HEAD, which leaves the bouncer's last pull time alone", r.Method)
+				}
 				w.WriteHeader(tc.status)
 			}))
 			t.Cleanup(srv.Close)

@@ -225,7 +225,9 @@ func (h *Health) checkDependencies(ctx context.Context) readyResult {
 // reachable and healthy.
 func (h *Health) checkLAPI(ctx context.Context) (readyResult, bool) {
 	lapiURL := strings.TrimRight(h.cfg.CrowdSecLAPIURL, "/") + "/v1/decisions?limit=1"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lapiURL, nil)
+	// HEAD, because a GET moves the bouncer's last pull time in the LAPI, and
+	// the decision stream then leaves out the deletions made before it.
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, lapiURL, nil)
 	if err != nil {
 		return readyResult{http.StatusServiceUnavailable, "lapi: invalid URL"}, false
 	}

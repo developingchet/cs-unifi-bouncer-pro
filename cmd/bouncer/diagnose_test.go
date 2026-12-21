@@ -69,6 +69,9 @@ func TestProbeLAPI(t *testing.T) {
 				if r.URL.Path != tt.wantPath {
 					t.Errorf("path = %s, want %s", r.URL.Path, tt.wantPath)
 				}
+				if tt.auth && r.Method != http.MethodHead {
+					t.Errorf("method = %s, want HEAD, which leaves the bouncer's last pull time alone", r.Method)
+				}
 				if hasKey := r.Header.Get("X-Api-Key") != ""; hasKey != tt.auth {
 					t.Errorf("request carries the API key: %v, want %v", hasKey, tt.auth)
 				}
