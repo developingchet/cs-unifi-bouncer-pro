@@ -218,6 +218,7 @@ func (m *managerImpl) RepairInfrastructure(ctx context.Context, sites []string) 
 			// The block policies exist now, so policies converted from
 			// legacy rules can go without a gap in enforcement.
 			if err := m.retireConvertedRules(ctx, site); err != nil {
+				m.noteRateLimit(err)
 				m.log.Warn().Err(err).Str("site", site).
 					Msg("could not retire zone policies converted from legacy rules; retrying on the next reconcile")
 				m.siteMu.Lock()
@@ -345,7 +346,7 @@ func (m *managerImpl) wireShardManager(site string, ipv6 bool, sm *ShardManager)
 				return fmt.Errorf("delete rule for drained %s shard %d: %w", fam, shardIdx, err)
 			}
 		case "zone":
-			if err := m.zoneMgr.DeletePoliciesForShard(ctx, site, ipv6, shardIdx); err != nil {
+			if err := m.zoneMgr.DeletePoliciesForShard(ctx, site, groupID, ipv6, shardIdx); err != nil {
 				return fmt.Errorf("delete policies for drained %s shard %d: %w", fam, shardIdx, err)
 			}
 			if err := m.deleteConvertedRulesForList(ctx, site, groupID); err != nil {
@@ -399,6 +400,7 @@ func (m *managerImpl) cleanupOrphanedShardGroups(ctx context.Context, site, mode
 // counted in unsynced_ips, which is better than refusing to start and
 // enforcing nothing.
 func (m *managerImpl) tolerateShardFailures(site string, err error) error {
+	m.noteRateLimit(err)
 	var spe *ShardProvisionError
 	if err == nil || !errors.As(err, &spe) {
 		return err

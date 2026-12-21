@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -359,11 +360,14 @@ func (zm *ZoneManager) cleanupOrphanedBlockPolicies(ctx context.Context, site st
 	return errors.Join(cleanupErrors...)
 }
 
-// DeletePoliciesForShard deletes all zone policies for the given shard across all zone pairs.
-// Called during shard pruning.
-func (zm *ZoneManager) DeletePoliciesForShard(ctx context.Context, site string, ipv6 bool, shardIdx int) error {
+// DeletePoliciesForShard deletes the recorded zone policies of a shard across
+// all zone pairs before its list, groupID, is pruned or drained. A policy that
+// has become the user's (see ownsRecordedPolicy) is kept and only its record
+// is dropped.
+func (zm *ZoneManager) DeletePoliciesForShard(ctx context.Context, site, groupID string, ipv6 bool, shardIdx int) error {
 	zm.opMu.Lock()
 	defer zm.opMu.Unlock()
+	var existingByID map[string]controller.ZonePolicy
 	for _, pair := range zm.sitePairs(site) {
 		policyName, err := zm.policyName(site, pair, ipv6, shardIdx)
 		if err != nil {
@@ -379,38 +383,79 @@ func (zm *ZoneManager) DeletePoliciesForShard(ctx context.Context, site string, 
 			continue // Already gone
 		}
 
-		if err := zm.ctrl.DeleteZonePolicy(ctx, site, existing.UnifiID); err != nil {
-			return fmt.Errorf("delete zone policy %s: %w", policyName, err)
+		if existingByID == nil {
+			if existingByID, err = zm.policiesByID(controller.FreshListing(ctx), site); err != nil {
+				return fmt.Errorf("list zone policies for site %s: %w", site, err)
+			}
+		}
+		deleted, err := zm.deleteRecordedPolicy(ctx, site, policyName, existing.UnifiID, existingByID, map[string]struct{}{groupID: {}})
+		if err != nil {
+			return err
 		}
 
 		if err := deleteCachedPolicy(zm.store, site, policyName); err != nil {
 			zm.log.Warn().Err(err).Str("policy", policyName).Msg("failed to delete policy from bbolt")
 		}
 
-		zm.log.Info().Str("name", policyName).Msg("deleted zone policy for pruned shard")
+		if deleted {
+			zm.log.Info().Str("name", policyName).Msg("deleted zone policy for pruned shard")
+		}
 	}
 	return nil
 }
 
-// DeletePolicies removes all managed zone policies for a site.
-func (zm *ZoneManager) DeletePolicies(ctx context.Context, site string) error {
+// deleteRecordedPolicy deletes the policy the database records as name with
+// the given ID, provided existingByID, a listing taken for this delete, still
+// shows it as the bouncer's. It reports false, having deleted nothing, when
+// the policy is gone or has become the user's; the caller drops the record
+// either way.
+func (zm *ZoneManager) deleteRecordedPolicy(ctx context.Context, site, name, id string,
+	existingByID map[string]controller.ZonePolicy, listIDs map[string]struct{},
+) (bool, error) {
+	p, listed := existingByID[id]
+	if !listed {
+		return false, nil
+	}
+	if !zm.ownsRecordedPolicy(p, name, listIDs) {
+		zm.log.Warn().Str("policy", name).Str("id", id).Str("current_name", p.Name).Str("site", site).
+			Msg("zone policy was renamed and changed outside the bouncer; keeping it")
+		return false, nil
+	}
+	if err := zm.ctrl.DeleteZonePolicy(ctx, site, id); err != nil {
+		var missing *controller.ErrNotFound
+		if !errors.As(err, &missing) {
+			return false, fmt.Errorf("delete zone policy %s: %w", name, err)
+		}
+	}
+	return true, nil
+}
+
+// DeletePolicies removes the recorded zone policies of a site, whose shard
+// lists are listIDs. A policy that has become the user's (see
+// ownsRecordedPolicy) is kept and only its record is dropped.
+func (zm *ZoneManager) DeletePolicies(ctx context.Context, site string, listIDs map[string]struct{}) error {
 	policies, err := zm.store.ListPolicies()
 	if err != nil {
 		return err
 	}
+	maps.DeleteFunc(policies, func(_ string, rec storage.PolicyRecord) bool {
+		return rec.Site != site || rec.Mode != "zone"
+	})
+	if len(policies) == 0 {
+		return nil
+	}
+	existingByID, err := zm.policiesByID(controller.FreshListing(ctx), site)
+	if err != nil {
+		return fmt.Errorf("list zone policies for site %s: %w", site, err)
+	}
 	var errs []error
-	for name, rec := range policies {
-		if rec.Site != site || rec.Mode != "zone" {
+	for key, rec := range policies {
+		name := cacheName(key)
+		if _, err := zm.deleteRecordedPolicy(ctx, site, name, rec.UnifiID, existingByID, listIDs); err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		if err := zm.ctrl.DeleteZonePolicy(ctx, site, rec.UnifiID); err != nil {
-			var missing *controller.ErrNotFound
-			if !errors.As(err, &missing) {
-				errs = append(errs, fmt.Errorf("delete zone policy %s: %w", name, err))
-				continue
-			}
-		}
-		if err := zm.store.DeletePolicy(name); err != nil {
+		if err := zm.store.DeletePolicy(key); err != nil {
 			errs = append(errs, fmt.Errorf("remove zone policy %s from storage: %w", name, err))
 		}
 	}

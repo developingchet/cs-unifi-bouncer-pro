@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -172,6 +171,24 @@ func (e *ErrBadRequest) Error() string {
 	return fmt.Sprintf("bad request: %s", e.Body)
 }
 
+// ErrHTTPStatus is any other response outside 2xx, such as the 502 or 503 of a
+// console whose Network application is restarting.
+type ErrHTTPStatus struct {
+	Code int
+	Body string
+}
+
+func (e *ErrHTTPStatus) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("UniFi API returned HTTP %d", e.Code)
+	}
+	return fmt.Sprintf("UniFi API returned HTTP %d: %s", e.Code, e.Body)
+}
+
+// classicMsgIDInvalid is the classic API's message for an object ID it does
+// not hold.
+const classicMsgIDInvalid = "api.err.IdInvalid"
+
 // classicIDInvalid reports whether err is the classic API's 400 for an object
 // ID it does not hold.
 func classicIDInvalid(err error) bool {
@@ -179,12 +196,7 @@ func classicIDInvalid(err error) bool {
 	if !errors.As(err, &bad) {
 		return false
 	}
-	var body struct {
-		Meta struct {
-			Msg string `json:"msg"`
-		} `json:"meta"`
-	}
-	return json.Unmarshal([]byte(bad.Body), &body) == nil && body.Meta.Msg == "api.err.IdInvalid"
+	return classicErrorMsg([]byte(bad.Body)) == classicMsgIDInvalid
 }
 
 // ErrConflict is returned when a create operation would cause a duplicate.

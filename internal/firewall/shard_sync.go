@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -17,25 +18,61 @@ func (sm *ShardManager) FlushDirty(ctx context.Context) error {
 	return sm.syncAllFamilies(ctx)
 }
 
-// countDirty returns the number of shards that currently have dirty IPs.
+// countDirty returns the number of shards with changes to write. A shard that
+// lost its bans before it was created has none.
 func (sm *ShardManager) countDirty() int {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	n := 0
 	for _, shard := range sm.fam.Shards {
-		if shard.IPs.IsDirty() {
+		if shard.IPs.IsDirty() && !shard.neverCreatedAndEmpty() {
 			n++
 		}
 	}
 	return n
 }
 
+// neverCreatedAndEmpty reports whether s holds no address and has no object on
+// the controller. Callers hold the shard manager's mu.
+func (s *Shard) neverCreatedAndEmpty() bool {
+	return s.State == ShardStatePending && s.ID == "" && s.IPs.Len() == 0
+}
+
+// retireEmptyPending removes the Pending shards whose bans were all lifted
+// before the first complete write. One without a controller object is
+// forgotten. One whose object was created but never filled is marked Draining,
+// so drainDraining deletes the object. Callers hold the manager's syncMu, or
+// otherwise know that no create is in flight.
+func (sm *ShardManager) retireEmptyPending() {
+	sm.mu.Lock()
+	var dropped []string
+	sm.fam.Shards = slices.DeleteFunc(sm.fam.Shards, func(s *Shard) bool {
+		if s.neverCreatedAndEmpty() {
+			sm.forgetShardMetrics(s)
+			dropped = append(dropped, s.Name)
+			return true
+		}
+		if s.State == ShardStatePending && s.IPs.Len() == 0 {
+			s.State = ShardStateDraining
+		}
+		return false
+	})
+	sm.mu.Unlock()
+	for _, name := range dropped {
+		if err := sm.store.DeleteGroup(cacheKey(sm.site, name)); err != nil {
+			sm.log.Warn().Err(err).Str("shard", name).Msg("failed to remove the record of an empty shard")
+		}
+	}
+}
+
 // syncAllFamilies flushes dirty shards for every family managed by this ShardManager.
 // Takes a snapshot of shard pointers under lock to avoid data races with concurrent AddIP calls
-// that may append to the Shards slice. Returns the first error encountered. Later shards are
-// still attempted, except after a rate limit or once the manager has paused writes: the
-// controller is refusing requests then, and the rest stay dirty for the next tick.
+// that may append to the Shards slice. Returns the first error encountered, preferring a failure
+// to a write that only waits for its retry. Later shards are still attempted, except after a
+// rate limit or once the manager has paused writes: the controller is refusing requests then,
+// and the rest stay dirty for the next tick.
 func (sm *ShardManager) syncAllFamilies(ctx context.Context) error {
+	sm.retireEmptyPending()
 	sm.refreshMetrics()
 	// Snapshot shard pointers under read lock.
 	// Individual shard operations (IPSet) are internally lock-protected,
@@ -51,7 +88,7 @@ func (sm *ShardManager) syncAllFamilies(ctx context.Context) error {
 		if err == nil {
 			continue
 		}
-		if firstErr == nil {
+		if firstErr == nil || (errors.Is(firstErr, ErrSyncDeferred) && !errors.Is(err, ErrSyncDeferred)) {
 			firstErr = err
 		}
 		if sm.stopsFlush(err) {
@@ -71,6 +108,15 @@ func (sm *ShardManager) stopsFlush(err error) bool {
 		return true
 	}
 	return sm.writesPaused != nil && sm.writesPaused()
+}
+
+// noteRateLimit tells the manager about a 429 in err, so it holds back every
+// write until the Retry-After window ends.
+func (sm *ShardManager) noteRateLimit(err error) {
+	var rl *controller.ErrRateLimit
+	if errors.As(err, &rl) && sm.onRateLimit != nil {
+		sm.onRateLimit(rl.RetryAfter)
+	}
 }
 
 func (sm *ShardManager) syncShard(ctx context.Context, shard *Shard) error {
@@ -300,6 +346,7 @@ func (sm *ShardManager) provisionShard(ctx context.Context, shard *Shard) error 
 		groupID := shard.ID
 		sm.mu.RUnlock()
 		if err := sm.onActivated(ctx, shard.Index, groupID); err != nil {
+			sm.noteRateLimit(err)
 			return fmt.Errorf("provision shard %s: %w", shard.Name, err)
 		}
 	}

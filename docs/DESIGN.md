@@ -16,6 +16,8 @@ Rationale and architectural decisions for cs-unifi-bouncer-pro.
   - [Zone policy constraints](#zone-policy-constraints)
   - [Egress policies](#egress-policies)
   - [Orphan cleanup](#orphan-cleanup)
+  - [Objects edited in the UniFi UI](#objects-edited-in-the-unifi-ui)
+  - [Drain without policy records](#drain-without-policy-records)
 - [Shards and Syncing](#shards-and-syncing)
   - [Circuit breaker and rate limits](#circuit-breaker-and-rate-limits)
   - [Write ordering and crash recovery](#write-ordering-and-crash-recovery)
@@ -273,7 +275,7 @@ sequenceDiagram
     Z->>C: Delete the staged copy
 ```
 
-At every step at least one block policy covers the shard; a staged copy left behind by an interrupted replacement is deleted by the next pass or by `drain`.
+At every step at least one block policy covers the shard; a staged copy left behind by an interrupted replacement is deleted by the next `EnsurePolicies` in which every active shard has all its policies, or by `drain`. The copy of a shard that is being merged away stays until the shard's addresses are written elsewhere.
 
 ### Egress policies
 
@@ -308,11 +310,22 @@ When a zone pair is removed from `ZONE_PAIRS`, `EGRESS_ZONE_PAIRS` or `CLOUDFLAR
 - **Block policies**: at `EnsurePolicies` time, two complementary sweeps run. Pass 1 (bbolt-based) deletes a tracked policy no longer expected by the current config when its API ID, name, and `BLOCK` action match the cache record. Pass 2 (API-based) deletes an orphan without a cache record only when its name has the configured policy prefix, its description matches the managed description, and its action is `BLOCK`.
 - **Converted legacy rules**: on a zone-mode site, zone policies converted from the bouncer's legacy rules are deleted once its own block policies cover their lists (see [UniFi Network 11](#unifi-network-11)).
 - **Legacy rules**: at `EnsureRules` time, the API-level orphan sweep deletes any rule whose description, action, ruleset and non-empty source groups match what the bouncer creates, and whose name has the rule prefix or a cache record, but is not in the currently expected set. A rule whose action or ruleset differs from the current settings is kept there, since the bouncer could not have created it with them. When a shard's group is pruned, merged away or drained, every rule whose only source group is that group is deleted first, with either block action (`drop` or `reject`) and any ruleset, if it has the rule prefix with the managed or an empty description, or a cache record: the controller refuses to delete a group a rule still uses, and this covers a rule left by an earlier `FIREWALL_BLOCK_ACTION` or `LEGACY_RULESET_*` whose cache record was lost.
-- **Block filter lists**: at `Bootstrap` time, lists named `crowdsec-ports-src-*`, `crowdsec-ports-dst-*`, `crowdsec-dstips-v4-*` and `crowdsec-dstips-v6-*` that no current zone pair needs are deleted.
+- **Block filter lists**: at `EnsurePolicies` time, once every policy is in place, lists named `crowdsec-ports-src-*`, `crowdsec-ports-dst-*`, `crowdsec-dstips-v4-*` and `crowdsec-dstips-v6-*` that no current zone pair needs are deleted.
 - **Cloudflare ALLOW policies**: at each Cloudflare sync, policies with the `crowdsec-whitelist-cloudflare-` prefix not in the current `CLOUDFLARE_ZONE_PAIRS` set are deleted. Only policies with the managed description are considered bouncer-owned; one with an empty description, from a release that set none, has to be deleted by hand. UniFi's auto-created `(Return)` mirror policies are cleaned up with their forward policy. When `CLOUDFLARE_WHITELIST_ENABLED=false` and an API key is set, every `crowdsec-whitelist-cloudflare-*` policy and list is removed at startup.
 - **Cloudflare filter lists**: at each Cloudflare sync, lists named `crowdsec-whitelist-cloudflare-srcports-*`, `crowdsec-whitelist-cloudflare-dstports-*` and `crowdsec-whitelist-cloudflare-dstips-*` that no current Cloudflare zone pair needs are deleted.
 
 Orphan cleanup checks managed names and descriptions or matching cache records before deleting firewall objects. Keep user-created objects outside the configured managed name prefixes.
+
+### Objects edited in the UniFi UI
+
+- **Block filter lists**: a list in use is never changed in place. When its contents are not what the pair calls for, after a configuration change or an edit in the UI, `ensureImmutableFilterTML` creates a new list, the policies move to it, and the orphan cleanup deletes the old one. The new list takes the first free name out of the base name, the base name with a hash of the contents, and that name with a number. Destination addresses are written and compared in canonical form, so another notation of the same address replaces nothing.
+- **Renamed policies and rules**: a block policy or legacy rule is recognised by its recorded ID when its name no longer matches. If its description, action and shard list are still the bouncer's, it gets its name back. Otherwise it counts as the user's: a warning names it, its database record is dropped and a new policy or rule is created. Pruning or draining a shard makes the same check on a fresh listing before it deletes a recorded policy or rule, and deletes nothing when the listing fails. An object that counts as the user's is only deleted when its new name still has the bouncer's name prefix and the checks for objects without a record, described under [Orphan cleanup](#orphan-cleanup) and [Drain without policy records](#drain-without-policy-records), accept it.
+- **Taken rule indexes**: UniFi refuses two legacy rules with one index in a ruleset. When another rule holds the index of a shard, as a renamed and changed rule does, `freeRuleIndex` gives the shard's rule the nearest free index below `LEGACY_RULE_INDEX_START_V4` or `_V6`. Shards only use indexes from the start value up, so none loses its place, and the block still comes before every rule it was meant to precede. With nothing free below, as with a start value at the bottom of a range UniFi accepts (2000-2999, 4000-4999, 20000-29999 and 40000-49999), it takes the first free index from 500 above the start value. The rule moves back once its own index is free.
+- **Duplicate names**: several groups or lists of the user's sharing one name do not matter. Startup is refused only when more than one has the name of a shard or, in zone mode with port or destination filters configured, when two lists share one of the names the bouncer gives its filter lists (`crowdsec-ports-*`, `crowdsec-dstips-*`).
+
+### Drain without policy records
+
+`drain` deletes the policies the database records and then, for the lists it is about to delete, the block policies it has no record of, for example after the database was lost. Only policies that pass the ownership check of pass 2 above are deleted (name prefix, managed description, `BLOCK` action). Any other policy on such a list is kept, and `drain` then reports the list, which UniFi refuses to delete while it is in use. `DRY_RUN=true` logs the same selection.
 
 ---
 
@@ -338,13 +351,13 @@ flowchart TD
 A shard whose write fails stays dirty and is retried at the next `SYNC_INTERVAL` tick; a shard whose members match the last successful write is skipped without a request.
 
 - **Capacity**: a shard holds up to `SHARD_LIMIT`, or the smaller `SHARD_LIMIT_V4` or `SHARD_LIMIT_V6` for its family, at most 10,000. Addresses are bin-packed: each shard fills before a new one is created. A new shard takes the number after the highest one in use and gets its rule or policies when its list first exists on the controller.
-- **Rebalance**: a shard at or below `SHARD_MERGE_THRESHOLD` addresses (default half the capacity) is drained into others when they have room, and its rule or policies and list are deleted once its members are written elsewhere. Empty trailing shards, shard 0 included, are pruned the same way at the next reconcile. Until then an emptied shard holds a documentation address (`192.0.2.1` or `2001:db8::1`), because the controller refuses an empty list; a shard list found holding only that address at startup is deleted together with its rule or policies. The next ban of the family creates a shard again.
+- **Rebalance**: a shard at or below `SHARD_MERGE_THRESHOLD` addresses (default half the capacity) is drained into others when they have room, and its rule or policies and list are deleted once its members are written elsewhere. Empty trailing shards, shard 0 included, are pruned the same way at the next reconcile. Until then an emptied shard holds a documentation address (`192.0.2.1` or `2001:db8::1`), because the controller refuses an empty list; a shard list found holding only that address at startup is deleted together with its rule or policies. The next ban of the family creates a shard again. A merge leaves 5% of the capacity, at least one address, free in the shards that take the addresses, so the next few bans do not create the shard again. A new shard whose bans are all lifted before its first write is dropped.
 - **Pacing**: `FIREWALL_API_SHARD_DELAY` spaces out structural writes (rule creates, a new shard's policies, group deletes); membership `PUT`s are not delayed.
 - **Reconcile**: compares each shard manager with the controller and with bbolt, adds missing addresses, removes extra ones (each difference is confirmed against the bbolt keys, read again after the shards, so bans applied or lifted during a long reconcile are not undone), and rewrites groups edited outside the bouncer.
 
 ### Circuit breaker and rate limits
 
-A controller that answers `429 Too Many Requests` opens a rate-limit window of its `Retry-After`; `SyncDirty` skips every pass until it ends. Persistent failures open a three-state circuit breaker:
+A controller that answers `429 Too Many Requests` to any write of a pass, creates and deletes included, opens a rate-limit window of its `Retry-After`; `SyncDirty` skips every pass until it ends. Persistent failures open a three-state circuit breaker:
 
 ```mermaid
 stateDiagram-v2
@@ -360,7 +373,7 @@ Two kinds of failure count toward the threshold. A failed shard write counts unl
 
 While the breaker is open `crowdsec_unifi_circuit_breaker_open` is `1` and syncs are suspended; the next admitted pass after the reset interval is the probe that closes or reopens it.
 
-A probe pass without errors is confirmed with a controller ping before the breaker closes. The `circuit_breaker_open` and `circuit_breaker_close` webhook events fire on the transitions. Bans received while the breaker is open are recorded and written once it closes.
+A probe pass without failures, which includes one whose shards only wait for their next create attempt, is confirmed with a controller ping before the breaker closes. The `circuit_breaker_open` and `circuit_breaker_close` webhook events fire on the transitions. Bans received while the breaker is open are recorded and written once it closes.
 
 ### Write ordering and crash recovery
 
@@ -511,7 +524,7 @@ Metrics under the `crowdsec_unifi_` namespace are served at `/metrics` on `METRI
 | `crowdsec_unifi_shard_ip_count` | Gauge | `family`, `shard`, `site` | IPs written to each shard at its last successful sync |
 | `crowdsec_unifi_shard_sync_total` | Counter | `family`, `shard`, `site`, `result` | Shard sync attempts |
 | `crowdsec_unifi_shard_sync_duration_seconds` | Histogram | `family`, `shard`, `site` | Shard sync duration |
-| `crowdsec_unifi_shard_create_failures_total` | Counter | `family`, `site` | Failed attempts to create a shard object. Creates back off exponentially (30s up to 30m); the log line carries the controller's reason |
+| `crowdsec_unifi_shard_create_failures_total` | Counter | `family`, `site` | Failed attempts to create a shard object. Creates the controller refuses back off exponentially (30s up to 30m); while it is unreachable, rate limited or answering 401, 404 or 5xx they are retried every 30s. The log line carries the controller's reason |
 | `crowdsec_unifi_shards_rebalanced_total` | Counter | `family`, `site` | Shards drained by the rebalance pass |
 | `crowdsec_unifi_startup_snapshot_timestamp_seconds` | Gauge | | Last complete durable startup ingestion |
 | `crowdsec_unifi_stream_pull_timestamp_seconds` | Gauge | | Last processed stream response |

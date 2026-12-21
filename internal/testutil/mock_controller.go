@@ -259,10 +259,24 @@ func (m *MockController) ListFirewallRules(ctx context.Context, site string) ([]
 	return append([]controller.FirewallRule{}, m.rules[site]...), nil
 }
 
+// ruleIndexConflict returns the classic API's refusal when another rule of
+// r's ruleset holds r's index. Must be called with m.mu held.
+func (m *MockController) ruleIndexConflict(site string, r controller.FirewallRule) error {
+	for _, existing := range m.rules[site] {
+		if existing.ID != r.ID && existing.Ruleset == r.Ruleset && existing.RuleIndex == r.RuleIndex {
+			return &controller.ErrConflict{Msg: "api.err.FirewallRuleIndexExisted"}
+		}
+	}
+	return nil
+}
+
 func (m *MockController) CreateFirewallRule(ctx context.Context, site string, r controller.FirewallRule) (controller.FirewallRule, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.track("CreateFirewallRule"); err != nil {
+		return controller.FirewallRule{}, err
+	}
+	if err := m.ruleIndexConflict(site, r); err != nil {
 		return controller.FirewallRule{}, err
 	}
 	r.ID = m.newID()
@@ -274,6 +288,9 @@ func (m *MockController) UpdateFirewallRule(ctx context.Context, site string, r 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.track("UpdateFirewallRule"); err != nil {
+		return err
+	}
+	if err := m.ruleIndexConflict(site, r); err != nil {
 		return err
 	}
 	for i, existing := range m.rules[site] {

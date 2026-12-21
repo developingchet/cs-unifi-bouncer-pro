@@ -678,7 +678,7 @@ func TestZoneManager_DeletePoliciesForShard(t *testing.T) {
 	}
 
 	// Delete
-	if err := zm.DeletePoliciesForShard(context.Background(), testSite, false, 0); err != nil {
+	if err := zm.DeletePoliciesForShard(context.Background(), testSite, groupIDs[0], false, 0); err != nil {
 		t.Fatalf("DeletePoliciesForShard: %v", err)
 	}
 
@@ -697,7 +697,7 @@ func TestZoneManager_DeletePoliciesForShard_NoOp(t *testing.T) {
 	zm := newTestZoneManager(ctrl, store, namer)
 
 	// No policy was ever created
-	if err := zm.DeletePoliciesForShard(context.Background(), testSite, false, 0); err != nil {
+	if err := zm.DeletePoliciesForShard(context.Background(), testSite, "list-without-policies", false, 0); err != nil {
 		t.Fatalf("DeletePoliciesForShard (no-op): %v", err)
 	}
 	if got := ctrl.Calls("DeleteZonePolicy"); got != 0 {

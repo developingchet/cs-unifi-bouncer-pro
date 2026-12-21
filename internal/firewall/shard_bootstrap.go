@@ -13,10 +13,13 @@ import (
 )
 
 // apiShardObjects is one listing of the controller's shard objects, keyed by
-// name. Only the map for the manager's mode is populated.
+// name. Only the map for the manager's mode is populated. ambiguous holds the
+// names more than one object has; validateObject refuses them for a shard, and
+// anywhere else on the site they do not matter.
 type apiShardObjects struct {
-	groups map[string]controller.FirewallGroup
-	tmls   map[string]controller.TrafficMatchingList
+	groups    map[string]controller.FirewallGroup
+	tmls      map[string]controller.TrafficMatchingList
+	ambiguous map[string]bool
 }
 
 // EnsureShards bootstraps group shards: loads from bbolt cache, then reconciles with API.
@@ -100,7 +103,7 @@ func (sm *ShardManager) splitOversizedLocked() {
 // listAPIShardObjects fetches the current shard objects from UniFi: traffic
 // matching lists in zone mode, firewall groups otherwise.
 func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObjects, error) {
-	var api apiShardObjects
+	api := apiShardObjects{ambiguous: map[string]bool{}}
 	ids := map[string]string{}
 	if sm.mode == "zone" {
 		tmls, err := sm.ctrl.ListTrafficMatchingLists(ctx, sm.site)
@@ -114,7 +117,7 @@ func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObject
 			}
 			ids[t.ID] = t.Name
 			if _, dup := api.tmls[t.Name]; dup {
-				return api, fmt.Errorf("ambiguous list %q", t.Name)
+				api.ambiguous[t.Name] = true
 			}
 			api.tmls[t.Name] = t
 		}
@@ -131,7 +134,7 @@ func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObject
 		}
 		ids[g.ID] = g.Name
 		if _, dup := api.groups[g.Name]; dup {
-			return api, fmt.Errorf("ambiguous group %q", g.Name)
+			api.ambiguous[g.Name] = true
 		}
 		api.groups[g.Name] = g
 	}
@@ -385,7 +388,13 @@ func (sm *ShardManager) assignOwnersLocked() {
 	}
 }
 
+// validateObject refuses an object named like a shard that cannot be the
+// shard's: one of several with that name, or one without an ID or of another
+// type.
 func (sm *ShardManager) validateObject(api apiShardObjects, name string) error {
+	if api.ambiguous[name] {
+		return fmt.Errorf("ambiguous %s %q: the site has more than one with this name", sm.shardObjectKind(), name)
+	}
 	want := "address-group"
 	if sm.ipv6 {
 		want = "ipv6-address-group"

@@ -52,6 +52,8 @@ type unifiClient struct {
 
 // NewClient constructs a new Controller client and performs initial login.
 func NewClient(ctx context.Context, cfg ClientConfig, log zerolog.Logger) (Controller, error) {
+	// Endpoint paths start with a slash, so one at the end of the URL would double it.
+	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	tlsCfg := &tls.Config{
 		InsecureSkipVerify: !cfg.VerifyTLS, //nolint:gosec // user-opted-in
 		MinVersion:         tls.VersionTLS12,
@@ -141,12 +143,19 @@ func NewClient(ctx context.Context, cfg ClientConfig, log zerolog.Logger) (Contr
 	return c, nil
 }
 
+// maxErrorBodyBytes caps how much of a refused request's response is kept.
+const maxErrorBodyBytes = 4096
+
 // apiDo executes an HTTP request, handling auth, metrics, and typed error translation.
 func (c *unifiClient) apiDo(ctx context.Context, req *http.Request, endpoint string) (*http.Response, error) {
 	if c.cfg.DryRun && req.Method != http.MethodGet && req.Method != http.MethodHead {
 		return nil, fmt.Errorf("dry run: refusing %s %s", req.Method, req.URL.Path)
 	}
 	start := time.Now()
+	// The headers set here and the session cookies http.Client adds belong to
+	// this attempt only: a request sent again after a new login must not carry
+	// the expired session's cookie in front of the new one.
+	req = req.Clone(ctx)
 	c.session.SetAuthHeader(req)
 
 	// UniFi Network API requires these headers on every request.
@@ -199,17 +208,9 @@ func (c *unifiClient) apiDo(ctx context.Context, req *http.Request, endpoint str
 func responseStatusError(resp *http.Response, req *http.Request) error {
 	switch resp.StatusCode {
 	case http.StatusBadRequest:
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		_ = resp.Body.Close()
-		bodyStr := string(body)
-		if len(body) == 4096 {
-			bodyStr += "...(truncated)"
-		}
-		if msg := classicErrorMsg(body); strings.HasSuffix(msg, "Existed") {
-			// The classic API reports duplicate names as 400, not 409.
-			return &ErrConflict{Msg: msg}
-		}
-		return &ErrBadRequest{Body: bodyStr, Arg: classicErrorArg(body)}
+		return refusedRequestError(body, req)
 	case http.StatusUnauthorized:
 		_ = resp.Body.Close()
 		return &ErrUnauthorized{Msg: "HTTP 401"}
@@ -232,9 +233,29 @@ func responseStatusError(resp *http.Response, req *http.Request) error {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return fmt.Errorf("UniFi API returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return &ErrHTTPStatus{Code: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
 	return nil
+}
+
+// refusedRequestError returns the typed error for a request the controller
+// refused, given the start of the response body.
+func refusedRequestError(body []byte, req *http.Request) error {
+	msg := classicErrorMsg(body)
+	if strings.HasSuffix(msg, "Existed") {
+		// The classic API reports duplicate names as 400, not 409.
+		return &ErrConflict{Msg: msg}
+	}
+	if msg == classicMsgIDInvalid && req.Method == http.MethodPut {
+		// The classic API's answer for an object it does not hold.
+		// confirmDeleted handles the same answer to a DELETE.
+		return &ErrNotFound{URL: req.URL.Path}
+	}
+	bodyStr := string(body)
+	if len(body) == maxErrorBodyBytes {
+		bodyStr += "...(truncated)"
+	}
+	return &ErrBadRequest{Body: bodyStr, Arg: classicErrorArg(body)}
 }
 
 // attachDebugTrace attaches an httptrace.ClientTrace to ctx that logs

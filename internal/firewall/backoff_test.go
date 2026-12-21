@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/controller"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/metrics"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	promtest "github.com/prometheus/client_golang/prometheus/testutil"
@@ -79,7 +80,7 @@ func TestCreateBackoffGrowsAndCaps(t *testing.T) {
 	shard := &Shard{Name: "crowdsec-block-v4-0", Family: "v4", IPs: NewIPSet()}
 	var prev time.Duration
 	for i := 1; i <= 10; i++ {
-		sm.recordCreateFailure(shard, 0, errors.New("refused"))
+		sm.recordCreateFailure(shard, 0, &controller.ErrBadRequest{Body: "refused"})
 		wait := time.Until(shard.createRetryAt)
 		if wait > createBackoffMax {
 			t.Fatalf("failure %d: wait %v exceeds cap", i, wait)

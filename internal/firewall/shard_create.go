@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/controller"
@@ -120,16 +122,36 @@ func (sm *ShardManager) createBackoffRemaining(shard *Shard) time.Duration {
 	return time.Until(shard.createRetryAt)
 }
 
-// recordCreateFailure counts a failed create and schedules the next attempt
-// with exponential backoff, so a controller that keeps refusing the object is
-// not hit every tick. The bans in the shard stay unenforced until it exists,
-// which the unsynced_ips gauge reports.
+// createUnavailable reports whether a create failed because the controller was
+// unreachable, restarting or rate limiting, which says nothing about whether it
+// accepts the object. An ErrHTTPStatus with a 404 comes from a login that the
+// console answers while it starts.
+func createUnavailable(err error) bool {
+	var (
+		transport    *url.Error
+		status       *controller.ErrHTTPStatus
+		notFound     *controller.ErrNotFound
+		unauthorized *controller.ErrUnauthorized
+		rateLimited  *controller.ErrRateLimit
+	)
+	return errors.As(err, &transport) || errors.As(err, &notFound) || errors.As(err, &unauthorized) ||
+		errors.As(err, &rateLimited) || (errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code >= http.StatusInternalServerError))
+}
+
+// recordCreateFailure counts a failed create and schedules the next attempt.
+// The wait grows with every refusal, so a controller that keeps refusing the
+// object is not hit every tick, and stays at its base while the controller is
+// unavailable, so the shard is created soon after an outage. The bans in the
+// shard stay unenforced until it exists, which the unsynced_ips gauge reports.
 func (sm *ShardManager) recordCreateFailure(shard *Shard, ipCount int, err error) {
 	sm.mu.Lock()
 	shard.createFailures++
 	failures := shard.createFailures
-	delay := createBackoffBase << min(failures-1, 6)
-	delay = min(delay, createBackoffMax)
+	delay := createBackoffBase
+	if !createUnavailable(err) {
+		delay = min(createBackoffBase<<min(shard.createRefusals, 6), createBackoffMax)
+		shard.createRefusals++
+	}
 	shard.createRetryAt = time.Now().Add(delay)
 	sm.mu.Unlock()
 
@@ -153,16 +175,14 @@ func (sm *ShardManager) createPendingShard(ctx context.Context, shard *Shard, ip
 	}
 	createdID, err := sm.doCreateUniFiGroup(ctx, shard.Name)
 	if err != nil {
-		var rl *controller.ErrRateLimit
-		if errors.As(err, &rl) && sm.onRateLimit != nil {
-			sm.onRateLimit(rl.RetryAfter)
-		}
+		sm.noteRateLimit(err)
 		sm.recordCreateFailure(shard, ipCount, err)
 		return false, err
 	}
 	sm.mu.Lock()
 	shard.ID = createdID
 	shard.createFailures = 0
+	shard.createRefusals = 0
 	shard.createRetryAt = time.Time{}
 	sm.updateMetricsLocked()
 	sm.mu.Unlock()

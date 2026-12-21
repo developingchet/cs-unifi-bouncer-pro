@@ -383,14 +383,16 @@ func (m *managerImpl) pruneEmptyTailShards(ctx context.Context, site string, v4,
 			switch mode {
 			case "legacy":
 				if err := m.legacyMgr.DeleteRuleForShard(ctx, site, unifiID, e.ipv6, shardIdx); err != nil {
+					m.noteRateLimit(err)
 					m.log.Error().Err(err).Str("site", site).Bool("ipv6", e.ipv6).Int("shard", shardIdx).
 						Msg("failed to delete rule for pruned shard; aborting group delete to avoid orphans")
 					break pruneLoop // stop pruning on error to avoid orphaning the group
 				}
 			case "zone":
-				err := errors.Join(m.zoneMgr.DeletePoliciesForShard(ctx, site, e.ipv6, shardIdx),
+				err := errors.Join(m.zoneMgr.DeletePoliciesForShard(ctx, site, unifiID, e.ipv6, shardIdx),
 					m.deleteConvertedRulesForList(ctx, site, unifiID))
 				if err != nil {
+					m.noteRateLimit(err)
 					m.log.Error().Err(err).Str("site", site).Bool("ipv6", e.ipv6).Int("shard", shardIdx).
 						Msg("failed to delete policies for pruned shard; aborting group delete to avoid orphans")
 					break pruneLoop // stop pruning on error to avoid orphaning the group
@@ -418,6 +420,7 @@ func (m *managerImpl) pruneEmptyTailShards(ctx context.Context, site string, v4,
 
 			// Delete backing shard object from UniFi.
 			if err := e.sm.DeleteShardObject(ctx, unifiID); err != nil {
+				m.noteRateLimit(err)
 				e.sm.MarkUnprovisioned(shardIdx)
 				m.log.Error().Err(err).Str("site", site).Bool("ipv6", e.ipv6).Int("shard", shardIdx).
 					Msg("failed to delete pruned shard object")
