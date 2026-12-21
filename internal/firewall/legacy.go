@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -196,7 +197,7 @@ func (lm *LegacyManager) ensureRulesForFamily(ctx context.Context, site string, 
 		desired, err := lm.desiredRule(site, family, ruleset, indexStart, ref.Index, ref.ID)
 		created := false
 		if err == nil {
-			created, err = lm.ensureRule(ctx, site, desired, existingByID, !firstCreate)
+			created, err = lm.ensureRule(ctx, site, desired, indexStart, existingByID, !firstCreate)
 		}
 		if err != nil {
 			sm.MarkUnprovisioned(ref.Index)
@@ -231,9 +232,11 @@ func (lm *LegacyManager) desiredRule(site, family, ruleset string, indexStart, s
 
 // ensureRule makes the controller hold desired: it adopts a rule with the same
 // name, repairs one whose name, settings or source group drifted, and otherwise
-// creates it. existingByID is the site's current rule list and is kept up to
-// date. delay pauses before a create. It reports whether a rule was created.
-func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired controller.FirewallRule,
+// creates it. When another rule holds the index of desired, freeRuleIndex picks
+// the one to use, given indexStart, the family's start value. existingByID is
+// the site's current rule list and is kept up to date. delay pauses before a
+// create. It reports whether a rule was created.
+func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired controller.FirewallRule, indexStart int,
 	existingByID map[string]controller.FirewallRule, delay bool,
 ) (bool, error) {
 	name := desired.Name
@@ -241,6 +244,15 @@ func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired co
 	if err != nil {
 		return false, err
 	}
+	index, err := freeRuleIndex(desired, indexStart, id, maps.Values(existingByID))
+	if err != nil {
+		return false, fmt.Errorf("place legacy rule %s: %w", name, err)
+	}
+	if index != desired.RuleIndex && (id == "" || existingByID[id].RuleIndex != index) {
+		lm.log.Warn().Str("rule", name).Str("site", site).Int("wanted_index", desired.RuleIndex).Int("index", index).
+			Msg("another firewall rule holds the index of a legacy rule; using a free one")
+	}
+	desired.RuleIndex = index
 	if id != "" {
 		return false, lm.repairRule(ctx, site, existingByID[id], desired, existingByID)
 	}
@@ -275,6 +287,59 @@ func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired co
 	}
 	lm.log.Info().Str("name", name).Str("id", created.ID).Int("index", desired.RuleIndex).Msg("created legacy firewall rule")
 	return true, nil
+}
+
+// ruleIndexBands are the rule indexes UniFi accepts: those evaluated before its
+// predefined rules and those evaluated after them, with four digits on older
+// releases and five on newer ones.
+var ruleIndexBands = [][2]int{{2000, 2999}, {4000, 4999}, {20000, 29999}, {40000, 49999}}
+
+// shardIndexSpan is how many indexes from a family's start value are left to
+// its shards when freeRuleIndex has to look above them.
+const shardIndexSpan = 500
+
+// freeRuleIndex returns the index for desired, which is known to the controller
+// as id or, with an empty id, not yet created. UniFi refuses two rules with one
+// index in a ruleset, so when another rule in rules holds desired.RuleIndex,
+// the result is the nearest free index below indexStart, the start value of the
+// shard rules. Shards never want an index there, and the block still precedes
+// every rule it was meant to precede. Only when nothing below is free, as with
+// a start value at the bottom of its band, does it look above the shards. The
+// result depends only on the listed rules, so repeated passes agree on it.
+func freeRuleIndex(desired controller.FirewallRule, indexStart int, id string, rules iter.Seq[controller.FirewallRule]) (int, error) {
+	taken := make(map[int]bool)
+	for r := range rules {
+		if r.Ruleset == desired.Ruleset && r.ID != id {
+			taken[r.RuleIndex] = true
+		}
+	}
+	if !taken[desired.RuleIndex] {
+		return desired.RuleIndex, nil
+	}
+	low, high := ruleIndexBand(indexStart)
+	for index := indexStart - 1; index >= low; index-- {
+		if !taken[index] {
+			return index, nil
+		}
+	}
+	for index := max(indexStart+shardIndexSpan, desired.RuleIndex+1); index <= high; index++ {
+		if !taken[index] {
+			return index, nil
+		}
+	}
+	return 0, fmt.Errorf("rule index %d in %s is held by another rule and no other index is free", desired.RuleIndex, desired.Ruleset)
+}
+
+// ruleIndexBand returns the first and last index of the band that holds index.
+// The settings accept start values outside every band; those get the range the
+// settings accept.
+func ruleIndexBand(index int) (low, high int) {
+	for _, band := range ruleIndexBands {
+		if index >= band[0] && index <= band[1] {
+			return band[0], band[1]
+		}
+	}
+	return 1, 99999
 }
 
 // ownsRecordedRule reports whether r, the rule recorded as name, is still the
@@ -407,7 +472,7 @@ func (lm *LegacyManager) EnsureRuleForShard(ctx context.Context, site, groupID s
 	for _, r := range rules {
 		existingByID[r.ID] = r
 	}
-	_, err = lm.ensureRule(ctx, site, desired, existingByID, false)
+	_, err = lm.ensureRule(ctx, site, desired, indexStart, existingByID, false)
 	return err
 }
 

@@ -111,3 +111,34 @@ func TestCreatedRuleIsReturnedWhole(t *testing.T) {
 		t.Errorf("created rule = %+v, want %+v", got, want)
 	}
 }
+
+// TestRuleIndexIsUniqueInItsRuleset covers the fake server's version of the
+// classic API's rule, and its translation to an ErrConflict.
+func TestRuleIndexIsUniqueInItsRuleset(t *testing.T) {
+	ctx := context.Background()
+	_, client := newFakeBackedClient(t, "")
+	create := func(name, ruleset string, index int) (controller.FirewallRule, error) {
+		return client.CreateFirewallRule(ctx, "default", controller.FirewallRule{Name: name, Ruleset: ruleset, RuleIndex: index})
+	}
+	if _, err := create("first", "WAN_IN", 22000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create("other ruleset", "LAN_IN", 22000); err != nil {
+		t.Errorf("same index in another ruleset: %v", err)
+	}
+	second, err := create("second", "WAN_IN", 22001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.UpdateFirewallRule(ctx, "default", second); err != nil {
+		t.Errorf("update that keeps the index: %v", err)
+	}
+	second.RuleIndex = 22000
+	_, createErr := create("third", "WAN_IN", 22000)
+	for name, err := range map[string]error{"create": createErr, "update": client.UpdateFirewallRule(ctx, "default", second)} {
+		var conflict *controller.ErrConflict
+		if !errors.As(err, &conflict) {
+			t.Errorf("%s with a taken index: %T %v, want *ErrConflict", name, err, err)
+		}
+	}
+}

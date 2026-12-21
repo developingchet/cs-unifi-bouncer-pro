@@ -695,6 +695,8 @@ The cleanup requires ownership evidence from the database or a static name prefi
 
 **Cause:** A block policy or rule of the bouncer's was renamed in the UniFi UI, and its description, action or shard list was changed as well. The bouncer takes it for yours, leaves it alone and creates its own again. An object that was only renamed gets its name back, logged as `restoring its name`.
 
+A legacy rule you took over keeps its rule index, and UniFi accepts an index only once per ruleset. The bouncer then logs `another firewall rule holds the index of a legacy rule; using a free one` and places its rule at the next free index below `LEGACY_RULE_INDEX_START_V4` or `_V6`, so the block is evaluated before your rule. It moves back when your rule is deleted or gets another index.
+
 **Fix:** Delete the renamed object if you do not need it. While it refers to one of the bouncer's lists, UniFi refuses to delete that list, which shows up when a shard is pruned and during `drain`.
 
 ---

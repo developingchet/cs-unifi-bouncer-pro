@@ -154,7 +154,12 @@ func (m *managerImpl) planSite(ctx context.Context, p *SitePlan, d desiredBans) 
 				i := slices.IndexFunc(rules, func(current controller.FirewallRule) bool { return current.Name == r.Name })
 				if i < 0 {
 					p.Create = append(p.Create, r.Name)
-				} else if legacyRuleNeedsUpdate(rules[i], id, r.RuleIndex, ruleset, cfg) {
+					continue
+				}
+				if index, err = freeRuleIndex(r, index, rules[i].ID, slices.Values(rules)); err != nil {
+					return fmt.Errorf("place legacy rule %s: %w", r.Name, err)
+				}
+				if legacyRuleNeedsUpdate(rules[i], id, index, ruleset, cfg) {
 					p.Replace = append(p.Replace, r.Name)
 				}
 				continue

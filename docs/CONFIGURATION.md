@@ -201,7 +201,7 @@ These settings apply only when `FIREWALL_MODE=legacy` or when `auto` detects a l
 | `LEGACY_RULESET_V4` | `WAN_IN` | IPv4 ruleset to attach drop rules to: `WAN_IN`, `WAN_OUT`, `WAN_LOCAL`, `LAN_IN`, `LAN_OUT`, `LAN_LOCAL`, `GUEST_IN`, `GUEST_OUT` or `GUEST_LOCAL`. |
 | `LEGACY_RULESET_V6` | `WANv6_IN` | IPv6 ruleset to attach drop rules to: `WANv6_IN`, `WANv6_OUT`, `WANv6_LOCAL`, `LANv6_IN`, `LANv6_OUT`, `LANv6_LOCAL`, `GUESTv6_IN`, `GUESTv6_OUT` or `GUESTv6_LOCAL`. |
 
-Rules are indexed sequentially from the start value across shards: `22000`, `22001`, `22002`, ...
+Rules are indexed sequentially from the start value across shards: `22000`, `22001`, `22002`, ... When another rule of the ruleset holds one of these indexes, the shard's rule uses the next free index below the start value until its own is free again.
 
 These settings are validated with `FIREWALL_MODE=legacy` and `auto`, and ignored with `zone`.
 
