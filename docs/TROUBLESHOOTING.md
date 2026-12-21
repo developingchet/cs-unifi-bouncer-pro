@@ -54,6 +54,7 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro diagnose --lapi-auth
   - [Group edited in the UniFi UI](#group-edited-in-the-unifi-ui)
   - [Bans stop applying after the controller restarts](#bans-stop-applying-after-the-controller-restarts)
   - [Stale policies after removing a zone pair](#stale-policies-after-removing-a-zone-pair)
+  - [Log warns that a policy or rule was renamed and changed](#log-warns-that-a-policy-or-rule-was-renamed-and-changed)
   - [Duplicate firewall groups after rename](#duplicate-firewall-groups-after-rename)
   - [Log warns that objects exist that the database has no record of](#log-warns-that-objects-exist-that-the-database-has-no-record-of)
   - [The bouncer exits with "firewall mode changed"](#the-bouncer-exits-with-firewall-mode-changed)
@@ -682,9 +683,19 @@ A controller that is shutting down or starting answers every API call with HTTP 
 - **Block policies** (`ZONE_PAIRS`, `EGRESS_ZONE_PAIRS`): whenever the bouncer ensures its policies (at startup and on each periodic reconcile), policies recorded in the database for the site that the current configuration no longer produces are deleted from UniFi and from the database. A second pass over the controller's policies deletes unmatched `BLOCK` policies that carry the managed description and the static name prefix, so objects the database has no record of are removed too. Templates without a static prefix rely on the database record for ownership.
 - **Legacy rules**: orphaned rules are deleted when they carry the managed description, the static name prefix or a database record, the configured block action, the managed ruleset and a non-empty source group. A rule with another action or ruleset, left by an earlier `FIREWALL_BLOCK_ACTION` or `LEGACY_RULESET_*`, is deleted when its shard's group is pruned or drained, provided its only source group is that group and it has the static name prefix or a database record.
 - **Cloudflare ALLOW policies** (`CLOUDFLARE_ZONE_PAIRS`): at every Cloudflare sync, policies with the managed description and the `crowdsec-whitelist-cloudflare-` prefix that are no longer in `CLOUDFLARE_ZONE_PAIRS` are deleted. Only the policy each sync ensured is kept, so duplicates of the same name are removed as well. Setting `CLOUDFLARE_WHITELIST_ENABLED=false` deletes every Cloudflare whitelist policy and list at the next start.
-- **Port-filter TMLs**: lists named `crowdsec-ports-src-*`, `crowdsec-ports-dst-*`, `crowdsec-whitelist-cloudflare-srcports-*` and `crowdsec-whitelist-cloudflare-dstports-*` that no longer correspond to a configured zone pair are deleted.
+- **Filter TMLs**: lists named `crowdsec-ports-src-*`, `crowdsec-ports-dst-*`, `crowdsec-dstips-v4-*`, `crowdsec-dstips-v6-*`, `crowdsec-whitelist-cloudflare-srcports-*` and `crowdsec-whitelist-cloudflare-dstports-*` that no longer correspond to a configured zone pair are deleted.
 
 The cleanup requires ownership evidence from the database or a static name prefix along with the managed description and expected rule shape. Keep custom name templates distinct from names used for manual policies.
+
+---
+
+### Log warns that a policy or rule was renamed and changed
+
+**Symptom:** `zone policy was renamed and changed outside the bouncer; creating a new one`, or the same for a `legacy rule`.
+
+**Cause:** A block policy or rule of the bouncer's was renamed in the UniFi UI, and its description, action or shard list was changed as well. The bouncer takes it for yours, leaves it alone and creates its own again. An object that was only renamed gets its name back, logged as `restoring its name`.
+
+**Fix:** Delete the renamed object if you do not need it. While it refers to one of the bouncer's lists, UniFi refuses to delete that list, which shows up when a shard is pruned and during `drain`.
 
 ---
 
