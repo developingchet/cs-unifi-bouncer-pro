@@ -115,6 +115,17 @@ func (m *Manager) Sync(ctx context.Context, zonePairs []ZonePairConfig) error {
 }
 
 func (m *Manager) syncSite(ctx context.Context, site string, ipv4, ipv6 []string, zonePairs []ZonePairConfig) error {
+	// The policies are listed before any list is created, so a site on the
+	// legacy firewall, which has no zones for the whitelist, is left as it is.
+	existingPolicies, err := m.ctrl.ListZonePolicies(ctx, site)
+	if controller.ZoneFirewallNotConfigured(err) {
+		m.log.Debug().Str("site", site).Msg("Cloudflare whitelist: site has no zone-based firewall, skipped")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list zone policies for site %s: %w", site, err)
+	}
+
 	// Build items slices for IP TMLs.
 	v4Items := make([]controller.TrafficMatchingListItem, 0, len(ipv4))
 	for _, cidr := range ipv4 {
@@ -135,11 +146,6 @@ func (m *Manager) syncSite(ctx context.Context, site string, ipv4, ipv6 []string
 		if tmlV6, err = m.ensureTML(ctx, site, TMLNameV6, "IPV6_ADDRESSES", v6Items); err != nil {
 			return fmt.Errorf("ensure v6 TML: %w", err)
 		}
-	}
-
-	existingPolicies, err := m.ctrl.ListZonePolicies(ctx, site)
-	if err != nil {
-		return fmt.Errorf("list zone policies for site %s: %w", site, err)
 	}
 
 	// Ensure ALLOW policies for each zone pair, creating port TMLs as needed.

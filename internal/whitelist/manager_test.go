@@ -1094,6 +1094,22 @@ func TestDrainSkipsPoliciesOnLegacyFirewallSite(t *testing.T) {
 	}
 }
 
+func TestSyncLeavesLegacyFirewallSiteAlone(t *testing.T) {
+	ctrl := testutil.NewMockController()
+	mgr := NewManager(ctrl, []string{"test-site"}, nil, zerolog.Nop())
+	ctrl.SetError("ListZonePolicies", &controller.ErrBadRequest{
+		Body: `{"statusCode":400,"code":"api.firewall.zone-based-firewall-not-configured","message":"Zone Based Firewall is not configured"}`,
+	})
+	pairs := []ZonePairConfig{{SrcName: "External", DstName: "Dmz", SrcZoneID: "zone-external", DstZoneID: "zone-dmz"}}
+
+	if err := mgr.syncSite(context.Background(), "test-site", []string{"192.0.2.0/24"}, nil, pairs); err != nil {
+		t.Fatalf("syncSite on a legacy-firewall site: %v", err)
+	}
+	if got := ctrl.Calls("CreateTrafficMatchingList"); got != 0 {
+		t.Errorf("CreateTrafficMatchingList calls: got %d, want 0", got)
+	}
+}
+
 func TestDrainReportsOtherPolicyListErrors(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	mgr := NewManager(ctrl, []string{"test-site"}, nil, zerolog.Nop())
