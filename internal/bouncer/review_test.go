@@ -49,7 +49,7 @@ func TestReviewResyncDeleted(t *testing.T) {
 	d := banBlock(1, 1).New[0]
 	apply := b.handler
 	b.handler = func(ctx context.Context, jobs []SyncJob) []error {
-		del, ok := b.decisionJob(d, "delete", "stream")
+		del, ok := b.decisionJob(d, "delete", "stream", time.Now())
 		if !ok {
 			t.Fatal("delete rejected")
 		}
@@ -169,10 +169,10 @@ func TestDisabledFamilyIgnoresNewClaimsButAcceptsDeletion(t *testing.T) {
 	d := banBlock(1, 1).New[0]
 	ip := "2001:db8::1"
 	d.Value = &ip
-	if _, ok := b.decisionJob(d, "ban", "stream"); ok {
+	if _, ok := b.decisionJob(d, "ban", "stream", time.Now()); ok {
 		t.Fatal("disabled IPv6 admitted")
 	}
-	if _, ok := b.decisionJob(d, "delete", "stream"); !ok {
+	if _, ok := b.decisionJob(d, "delete", "stream", time.Now()); !ok {
 		t.Fatal("disabled IPv6 deletion rejected")
 	}
 	if n, _ := s.BanCount(); n != 0 {

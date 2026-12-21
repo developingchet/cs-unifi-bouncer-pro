@@ -99,7 +99,7 @@ func (m *MockStore) BanGet(ip string) (*storage.BanEntry, error) {
 	if !ok {
 		return nil, nil
 	}
-	entry.Claims = copyMap(entry.Claims)
+	entry.Claims, entry.DecisionEnds = copyMap(entry.Claims), copyMap(entry.DecisionEnds)
 	return &entry, nil
 }
 
@@ -109,7 +109,7 @@ func (m *MockStore) BanPut(ip string, entry storage.BanEntry) error {
 	if err := m.check("BanPut"); err != nil {
 		return err
 	}
-	entry.Claims = copyMap(entry.Claims)
+	entry.Claims, entry.DecisionEnds = copyMap(entry.Claims), copyMap(entry.DecisionEnds)
 	m.bans[ip] = entry
 	return nil
 }
@@ -121,7 +121,7 @@ func (m *MockStore) BanPutMany(entries map[string]storage.BanEntry) error {
 		return err
 	}
 	for ip, entry := range entries {
-		entry.Claims = copyMap(entry.Claims)
+		entry.Claims, entry.DecisionEnds = copyMap(entry.Claims), copyMap(entry.DecisionEnds)
 		m.bans[ip] = entry
 	}
 	return nil

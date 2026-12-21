@@ -81,6 +81,7 @@ func (m *Manager) Release(ctx context.Context, ip, source string) (bool, error) 
 	delete(claims, source)
 	if active(claims, time.Now().UTC()) {
 		entry.Claims = claims
+		entry.DecisionEnds = decisionEndsFor(*entry)
 		entry.ExpiresAt = latestExpiry(claims)
 		return false, m.store.BanPut(ip, *entry)
 	}
@@ -147,6 +148,7 @@ func (m *Manager) Expire(ctx context.Context, ip string) (bool, error) {
 	}
 	if len(claims) > 0 {
 		entry.Claims = claims
+		entry.DecisionEnds = decisionEndsFor(*entry)
 		entry.ExpiresAt = latestExpiry(claims)
 		return false, m.store.BanPut(ip, *entry)
 	}
