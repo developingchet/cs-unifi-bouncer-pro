@@ -233,7 +233,7 @@ func responseStatusError(resp *http.Response, req *http.Request) error {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return fmt.Errorf("UniFi API returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return &ErrHTTPStatus{Code: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
 	return nil
 }

@@ -143,6 +143,62 @@ func TestSyncStopsAfterShardCreateRateLimit(t *testing.T) {
 	}
 }
 
+// Not only member writes can be rate limited: a 429 on any request of a pass
+// has to hold back the passes that follow.
+func TestAnyRateLimitedWriteOpensTheWindow(t *testing.T) {
+	ctx := context.Background()
+	limit := &controller.ErrRateLimit{RetryAfter: time.Hour}
+	sites := []string{testSite}
+	tests := []struct {
+		name string
+		run  func(*testing.T, *managerImpl, *testutil.MockController)
+	}{
+		{"provisioning a new shard", func(t *testing.T, m *managerImpl, ctrl *testutil.MockController) {
+			applyBan(t, m, "198.51.100.2")
+			ctrl.SetError("CreateFirewallRule", limit)
+			_ = m.SyncDirty(ctx, sites)
+		}},
+		{"provisioning after another shard failed", func(t *testing.T, m *managerImpl, ctrl *testutil.MockController) {
+			liftBan(t, m, testBan)
+			applyBan(t, m, testBan)
+			m.v4Mgrs[testSite].fam.Shards[0].IPs.MarkStale()
+			applyBan(t, m, "198.51.100.2")
+			ctrl.SetError("UpdateFirewallGroup", &controller.ErrBadRequest{Body: "invalid"})
+			ctrl.SetError("CreateFirewallRule", limit)
+			_ = m.SyncDirty(ctx, sites)
+		}},
+		{"draining a merged shard", func(t *testing.T, m *managerImpl, ctrl *testutil.MockController) {
+			m.v4Mgrs[testSite].fam.Shards[0].State = ShardStateDraining
+			ctrl.SetError("DeleteFirewallRule", limit)
+			_ = m.SyncDirty(ctx, sites)
+		}},
+		{"pruning an empty shard", func(t *testing.T, m *managerImpl, ctrl *testutil.MockController) {
+			if err := m.store.BanDelete(testBan); err != nil {
+				t.Fatal(err)
+			}
+			ctrl.SetError("DeleteFirewallRule", limit)
+			_, _ = m.Reconcile(ctx, sites)
+		}},
+		{"repairing rules at startup", func(t *testing.T, m *managerImpl, ctrl *testutil.MockController) {
+			ctrl.SetRules(testSite, nil)
+			ctrl.SetError("CreateFirewallRule", limit)
+			_ = m.RepairInfrastructure(ctx, sites)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := defaultManagerConfig()
+			cfg.GroupCapacityV4 = 1
+			ctrl, store := testutil.NewMockController(), testutil.NewMockStore()
+			m := startBanned(t, cfg, ctrl, store)
+			tt.run(t, m, ctrl)
+			if limited, _ := m.isRateLimited(); !limited {
+				t.Error("no rate-limit window recorded after a 429")
+			}
+		})
+	}
+}
+
 func TestSyncStopsOnceBreakerOpens(t *testing.T) {
 	m, ctrl, _ := newGatedManager(t, func(c *ManagerConfig) { c.CircuitBreakerThreshold = 1 })
 	ctrl.SetError("UpdateFirewallGroup", errors.New("controller unavailable"))

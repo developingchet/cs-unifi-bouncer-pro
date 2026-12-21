@@ -103,6 +103,18 @@ func (sm *ShardManager) removeDeleted(id string, index int) error {
 	return sm.store.DeleteGroup(cacheKey(sm.site, name))
 }
 
+// mergeHeadroomShare is the share of a shard's capacity, one part in this many,
+// that a merge leaves free in its target.
+const mergeHeadroomShare = 20
+
+// mergeLimit is the most members a shard may hold after a merge. Without the
+// headroom a merge could fill its target, so a ban count moving around a
+// multiple of the capacity would create and delete a shard, with its rule or
+// policies, at every crossing.
+func (sm *ShardManager) mergeLimit() int {
+	return sm.shardLimit - max(1, sm.shardLimit/mergeHeadroomShare)
+}
+
 // Rebalance merges under-filled Active shards into larger ones to minimise
 // the number of live TMLs and firewall policies.
 // Returns the number of shards transitioned to Draining.
@@ -152,7 +164,8 @@ func (sm *ShardManager) Rebalance(ctx context.Context) int {
 		donor := family.Shards[donorIdx]
 		donorIPs := donor.IPs.Members() // snapshot while holding sm.mu
 
-		// Find the first Active shard (other than donor) that has room for all donor IPs.
+		// Find the first Active shard (other than donor) that takes all donor
+		// IPs and keeps some headroom.
 		targetIdx := -1
 		for i, s := range family.Shards {
 			if i == donorIdx {
@@ -161,7 +174,7 @@ func (sm *ShardManager) Rebalance(ctx context.Context) int {
 			if s.State != ShardStateActive {
 				continue
 			}
-			if s.IPs.Len()+len(donorIPs) <= sm.shardLimit {
+			if s.IPs.Len()+len(donorIPs) <= sm.mergeLimit() {
 				targetIdx = i
 				break
 			}
@@ -217,7 +230,11 @@ func (sm *ShardManager) drainDraining(ctx context.Context) error {
 	var drainErrors []error
 	for _, shard := range draining {
 		if err := sm.drainShard(ctx, shard); err != nil {
+			sm.noteRateLimit(err)
 			drainErrors = append(drainErrors, err)
+			if sm.stopsFlush(err) {
+				break
+			}
 		}
 	}
 	return errors.Join(drainErrors...)
@@ -241,7 +258,9 @@ func (sm *ShardManager) drainShard(ctx context.Context, shard *Shard) error {
 				Msg("drainShard: failed to delete referencing policies; will retry")
 			return fmt.Errorf("delete references for draining shard %s: %w", shard.Name, err)
 		}
+		sm.mu.Lock()
 		shard.onDrainedFired = true
+		sm.mu.Unlock()
 	}
 
 	// 2. Pace API calls with the configured shard delay.

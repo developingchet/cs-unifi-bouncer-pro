@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/controller"
@@ -51,20 +52,27 @@ func (m *managerImpl) writesPaused() error {
 // A pass that failed reopens the breaker for a full reset interval. A pass
 // whose only failures are refused requests proves the controller is
 // answering, so it closes the breaker; the affected shards keep failing on
-// their own. A pass without errors is confirmed with a read. The returned
-// errors are passErrs, plus the probe error when that read fails.
+// their own. A pass without failures, which includes one whose shards only wait
+// for their next attempt, is confirmed with a read. The returned errors are
+// passErrs, plus the probe error when that read fails.
 func (m *managerImpl) settleProbe(ctx context.Context, passErrs []error) []error {
 	if !m.cb.isHalfOpen() {
 		return passErrs
 	}
+	failures := slices.DeleteFunc(slices.Clone(passErrs), func(err error) bool {
+		return errors.Is(err, ErrSyncDeferred)
+	})
+	limited, _ := m.isRateLimited()
 	switch {
-	case len(passErrs) == 0:
+	case limited:
+		m.reopenBreaker()
+	case len(failures) == 0:
 		if err := m.ctrl.Ping(ctx); err != nil {
 			m.reopenBreaker()
 			return append(passErrs, fmt.Errorf("controller circuit breaker probe: %w", err))
 		}
 		m.recordControllerSuccess()
-	case onlyRefusedRequests(passErrs):
+	case onlyRefusedRequests(failures):
 		m.recordControllerSuccess()
 	default:
 		m.reopenBreaker()
