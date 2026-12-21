@@ -143,7 +143,7 @@ func TestBouncer_SkipsDecisionsWithoutIdentity(t *testing.T) {
 	b.handler = collectJobs(&jobs)
 	action, scope, ip := "ban", "ip", "8.8.8.8"
 	d := &models.Decision{Type: &action, Scope: &scope, Value: &ip}
-	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}, Deleted: []*models.Decision{d}}, "stream")
+	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}, Deleted: []*models.Decision{d}}, "stream", time.Now())
 	if len(jobs) != 0 {
 		t.Fatalf("anonymous decisions reached handler: %+v", jobs)
 	}
@@ -159,7 +159,7 @@ func TestBouncer_DeletionOfWhitelistedBanReachesHandler(t *testing.T) {
 	action, scope, ip, origin := "ban", "ip", "203.0.113.7", "cscli"
 	id := int64(42)
 	d := &models.Decision{ID: id, Type: &action, Scope: &scope, Value: &ip, Origin: &origin}
-	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}, Deleted: []*models.Decision{d}}, "stream")
+	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}, Deleted: []*models.Decision{d}}, "stream", time.Now())
 	if len(jobs) != 1 || jobs[0].Action != "delete" || jobs[0].IP != ip || jobs[0].Source != "crowdsec:id:42" {
 		t.Fatalf("jobs = %+v, want one delete for %s", jobs, ip)
 	}
@@ -174,7 +174,7 @@ func TestBouncer_NewDecisionOfDeleteTypeIsNotBanned(t *testing.T) {
 	for i, ip := range []string{"198.51.100.9", "203.0.113.7", "10.0.0.5"} {
 		value := ip
 		d := &models.Decision{ID: int64(i + 1), Type: &action, Scope: &scope, Value: &value, Origin: &origin}
-		b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "stream")
+		b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "stream", time.Now())
 	}
 	if len(jobs) != 0 {
 		t.Fatalf("non-ban decisions in the new list reached the handler: %+v", jobs)

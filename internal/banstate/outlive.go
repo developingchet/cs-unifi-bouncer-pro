@@ -17,8 +17,14 @@ const decisionEndTolerance = time.Minute
 // ended its decision at endedAt: the claim was recorded as outliving the
 // decision, and the decision was not ended before its time.
 func Outlives(entry storage.BanEntry, source string, endedAt time.Time) bool {
-	end, ok := entry.DecisionEnds[source]
-	return ok && !endedAt.IsZero() && !endedAt.Before(end.Add(-decisionEndTolerance))
+	return RanOut(entry.DecisionEnds[source], endedAt)
+}
+
+// RanOut reports whether a decision recorded to end at decisionEnd and
+// reported as ended at endedAt has run out, rather than been ended before its
+// time. It reports false when either time is not known.
+func RanOut(decisionEnd, endedAt time.Time) bool {
+	return !decisionEnd.IsZero() && !endedAt.IsZero() && !endedAt.Before(decisionEnd.Add(-decisionEndTolerance))
 }
 
 // withDecisionEnd returns a copy of ends with the decision end of claim c

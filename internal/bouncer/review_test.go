@@ -34,8 +34,8 @@ func TestReviewFirstFailure(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer cancel()
 			b.OnStartupSynced(func() { t.Error("startup callback fired on failure"); cancel() })
-			stream := make(chan *models.DecisionsStreamResponse, 1)
-			stream <- banBlock(1, 1)
+			stream := make(chan decisionBlock, 1)
+			stream <- decisionBlock{banBlock(1, 1), time.Now()}
 			_ = b.consumeStream(ctx, stream, make(chan error))
 		})
 	}
@@ -58,7 +58,7 @@ func TestReviewResyncDeleted(t *testing.T) {
 		}
 		return apply(ctx, jobs)
 	}
-	b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "resync")
+	b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "resync", time.Now())
 	if n, _ := b.store.BanCount(); n != 0 {
 		t.Errorf("deleted decision reappeared: %d bans", n)
 	}
@@ -70,10 +70,10 @@ func TestConsumeStreamReturnsNilWhenCanceled(t *testing.T) {
 	cancel()
 	runErr := make(chan error, 1)
 	runErr <- nil
-	if err := b.consumeStream(ctx, make(chan *models.DecisionsStreamResponse), runErr); err != nil {
+	if err := b.consumeStream(ctx, make(chan decisionBlock), runErr); err != nil {
 		t.Fatalf("canceled stream returned %v", err)
 	}
-	closed := make(chan *models.DecisionsStreamResponse)
+	closed := make(chan decisionBlock)
 	close(closed)
 	runErr2 := make(chan error, 1)
 	runErr2 <- nil
@@ -119,7 +119,7 @@ func TestStatusAddressBounded(t *testing.T) {
 func TestDeletionBatchKeepsOtherOwners(t *testing.T) {
 	b, s, _ := newBatchBouncer(t)
 	block := banBlock(1, 501)
-	if !b.handleDecisionBlock(context.Background(), block, "stream") {
+	if !b.handleDecisionBlock(context.Background(), block, "stream", time.Now()) {
 		t.Fatal("ban")
 	}
 	ip := *block.New[0].Value
@@ -132,7 +132,7 @@ func TestDeletionBatchKeepsOtherOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.ResetCalls()
-	if !b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: block.New}, "stream") {
+	if !b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: block.New}, "stream", time.Now()) {
 		t.Fatal("delete")
 	}
 	if n, _ := s.BanCount(); n != 1 || s.Calls("BanUpdate") != 2 || s.Calls("RecordEvents") != 2 {
@@ -228,8 +228,8 @@ func TestPeriodicSyncClearsDegradedAndCompletesStartup(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stream := make(chan *models.DecisionsStreamResponse, 1)
-	stream <- banBlock(1, 1)
+	stream := make(chan decisionBlock, 1)
+	stream <- decisionBlock{banBlock(1, 1), time.Now()}
 
 	done := make(chan error, 1)
 	go func() { done <- b.consumeStream(ctx, stream, make(chan error)) }()

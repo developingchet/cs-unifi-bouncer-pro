@@ -23,16 +23,16 @@ func TestConsumeStream_OnStartupSyncedFiresOnceAfterFirstBatch(t *testing.T) {
 		jobsAtSync = jobs
 	})
 
-	stream := make(chan *models.DecisionsStreamResponse)
+	stream := make(chan decisionBlock)
 	runErr := make(chan error, 1)
 	done := make(chan error, 1)
 	go func() { done <- b.consumeStream(context.Background(), stream, runErr) }()
 
 	id, action, scope, ip, dur := int64(1), "ban", "ip", "203.0.113.7", "1h"
-	stream <- &models.DecisionsStreamResponse{New: []*models.Decision{
+	stream <- decisionBlock{&models.DecisionsStreamResponse{New: []*models.Decision{
 		{ID: id, Type: &action, Scope: &scope, Value: &ip, Duration: &dur},
-	}}
-	stream <- &models.DecisionsStreamResponse{}
+	}}, time.Now()}
+	stream <- decisionBlock{&models.DecisionsStreamResponse{}, time.Now()}
 	runErr <- errors.New("lapi gone")
 
 	select {
@@ -57,12 +57,12 @@ func TestConsumeStream_OnStartupSyncedRunsEveryCallbackInOrder(t *testing.T) {
 	b.OnStartupSynced(func() { order = append(order, "readiness") })
 	b.OnStartupSynced(func() { order = append(order, "reconcile") })
 
-	stream := make(chan *models.DecisionsStreamResponse)
+	stream := make(chan decisionBlock)
 	runErr := make(chan error, 1)
 	done := make(chan error, 1)
 	go func() { done <- b.consumeStream(context.Background(), stream, runErr) }()
-	stream <- &models.DecisionsStreamResponse{}
-	stream <- &models.DecisionsStreamResponse{}
+	stream <- decisionBlock{&models.DecisionsStreamResponse{}, time.Now()}
+	stream <- decisionBlock{&models.DecisionsStreamResponse{}, time.Now()}
 	runErr <- context.Canceled
 	if err := <-done; err != nil {
 		t.Fatalf("consumeStream = %v, want nil on cancellation", err)
@@ -88,8 +88,8 @@ func TestConsumeStream_StartupCallbacksSkipCutShortFirstBlock(t *testing.T) {
 	}
 	b.OnStartupSynced(func() { t.Error("OnStartupSynced fired after a cut-short block") })
 
-	stream := make(chan *models.DecisionsStreamResponse, 1)
-	stream <- banBlock(1, 3)
+	stream := make(chan decisionBlock, 1)
+	stream <- decisionBlock{banBlock(1, 3), time.Now()}
 	if err := b.consumeStream(ctx, stream, make(chan error)); err != nil {
 		t.Fatalf("consumeStream = %v, want nil on shutdown", err)
 	}
@@ -103,7 +103,7 @@ func TestConsumeStream_CancelledRunIsClean(t *testing.T) {
 	b.OnStartupSynced(func() { t.Error("OnStartupSynced fired without a batch") })
 	runErr := make(chan error, 1)
 	runErr <- context.Canceled
-	if err := b.consumeStream(context.Background(), make(chan *models.DecisionsStreamResponse), runErr); err != nil {
+	if err := b.consumeStream(context.Background(), make(chan decisionBlock), runErr); err != nil {
 		t.Fatalf("consumeStream = %v, want nil on cancellation", err)
 	}
 }

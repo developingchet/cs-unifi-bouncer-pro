@@ -185,7 +185,7 @@ func TestResync_SkipsDecisionsDeletedDuringTheResync(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		action, scope, ip := "ban", "ip", "203.0.113.2"
 		deleted := &models.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
-		b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream")
+		b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream", time.Now())
 		_, _ = w.Write([]byte(resyncDecisions))
 	}))
 	defer srv.Close()
@@ -218,7 +218,7 @@ func TestResync_DeletionsDoNotOutliveTheResync(t *testing.T) {
 	b, jobs, _ := newResyncBouncer(t, resyncDecisions, http.StatusOK)
 	action, scope, ip := "ban", "ip", "203.0.113.2"
 	deleted := &models.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
-	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream")
+	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream", time.Now())
 	*jobs = nil
 
 	if err := b.resync(context.Background()); err != nil {

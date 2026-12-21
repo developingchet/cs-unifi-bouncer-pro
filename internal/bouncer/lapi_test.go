@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/apiclient"
 	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
@@ -126,6 +125,11 @@ func newLAPISession(t *testing.T, cfg config.Config) *lapiSession {
 	lapi := &fakeLAPI{}
 	srv := httptest.NewServer(lapi)
 	t.Cleanup(srv.Close)
+	return newLAPISessionAt(t, cfg, lapi, srv.URL)
+}
+
+func newLAPISessionAt(t *testing.T, cfg config.Config, lapi *fakeLAPI, lapiURL string) *lapiSession {
+	t.Helper()
 	store, err := storage.NewBboltStore(t.TempDir(), zerolog.Nop(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +137,7 @@ func newLAPISession(t *testing.T, cfg config.Config) *lapiSession {
 	t.Cleanup(func() { _ = store.Close() })
 	cfg.UnifiSites = []string{"default"}
 	cfg.BanTTL = 168 * time.Hour
-	cfg.CrowdSecLAPIURL = srv.URL
+	cfg.CrowdSecLAPIURL = lapiURL
 	cfg.CrowdSecLAPIKey = "test-key"
 	cfg.CrowdSecPollInterval = 30 * time.Second
 	cfg.CrowdSecResyncInterval = time.Hour
@@ -152,13 +156,12 @@ func newLAPISession(t *testing.T, cfg config.Config) *lapiSession {
 // poll requests the stream once and applies the answer.
 func (s *lapiSession) poll() {
 	s.t.Helper()
-	block, resp, err := s.streamBnc.APIClient.Decisions.GetStream(context.Background(), apiclient.DecisionsStreamOpts{Startup: !s.polled})
+	block, err := s.requestStream(context.Background(), !s.polled)
 	if err != nil {
 		s.t.Fatalf("poll: %v", err)
 	}
-	_ = resp.Response.Body.Close()
 	s.polled = true
-	if !s.handleDecisionBlock(context.Background(), block, "stream") {
+	if !s.handleDecisionBlock(context.Background(), block.decisions, "stream", block.at) {
 		s.t.Fatal("decision block not applied in full")
 	}
 }
@@ -376,7 +379,7 @@ func TestResyncKeepsDecisionStreamedWhileListing(t *testing.T) {
 	s.lapi.list = func(w http.ResponseWriter, _ *http.Request) {
 		scope, kind, ip, duration := "ip", "ban", testIP, "4h"
 		s.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{
-			{ID: 77, Scope: &scope, Type: &kind, Value: &ip, Duration: &duration}}}, "stream")
+			{ID: 77, Scope: &scope, Type: &kind, Value: &ip, Duration: &duration}}}, "stream", time.Now())
 		_, _ = w.Write([]byte(`[{"id":1,"origin":"crowdsec","scenario":"ssh-bf","scope":"Ip","type":"ban","value":"203.0.113.10","duration":"4h"}]`))
 	}
 	s.sync()
@@ -432,6 +435,20 @@ func TestResyncReleasesOnSecondEmptyList(t *testing.T) {
 	s.elapse(5 * time.Minute)
 	s.sync()
 	s.wantBan(testIP, 4*time.Hour-5*time.Minute)
+	s.sync()
+	s.wantNoBan(testIP)
+}
+
+// An empty list while no claim is held says nothing about a LAPI that loses its
+// database later.
+func TestResyncCountsEmptyListsOnlyWhileClaimsAreHeld(t *testing.T) {
+	s := newLAPISession(t, config.Config{})
+	s.sync()
+	s.lapi.add(testIP, "crowdsec", "ssh-bf", 4*time.Hour)
+	s.poll()
+	s.lapi.list = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }
+	s.sync()
+	s.wantBan(testIP, 4*time.Hour)
 	s.sync()
 	s.wantNoBan(testIP)
 }
@@ -539,6 +556,22 @@ func TestResyncDoesNotRepeatShortOverride(t *testing.T) {
 	}
 }
 
+// The LAPI reports durations in whole seconds, so it can still list a decision
+// just after the end worked out from them.
+func TestShortOverrideIsRememberedPastItsDecision(t *testing.T) {
+	var s shortOverrides
+	end := time.Now()
+	s.note("crowdsec:id:1", end.Add(-time.Hour), end)
+	s.forgetEnded(end.Add(time.Second))
+	if !s.ranOut("crowdsec:id:1", end.Add(time.Second)) {
+		t.Error("forgotten a second after the decision's end")
+	}
+	s.forgetEnded(end.Add(2 * time.Minute))
+	if len(s.bans) != 0 {
+		t.Error("still remembered two minutes after the decision's end")
+	}
+}
+
 // A ban lifted by hand before its override ran out is one the resync restores,
 // as it does for any other active decision.
 func TestResyncRestoresShortOverrideLiftedByHand(t *testing.T) {
@@ -571,7 +604,7 @@ func TestStreamHandlesManyDecisionsPerAddress(t *testing.T) {
 		return apply(ctx, jobs)
 	}
 	ctx := context.Background()
-	if !b.handleDecisionBlock(ctx, block, "stream") {
+	if !b.handleDecisionBlock(ctx, block, "stream", time.Now()) {
 		t.Fatal("block not applied in full")
 	}
 	events, err := store.ListEvents(0)
@@ -584,7 +617,7 @@ func TestStreamHandlesManyDecisionsPerAddress(t *testing.T) {
 	}
 
 	last := len(block.New) - 1
-	if !b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{Deleted: block.New[:last]}, "stream") {
+	if !b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{Deleted: block.New[:last]}, "stream", time.Now()) {
 		t.Fatal("deletions not applied in full")
 	}
 	bans, err := store.BanList()

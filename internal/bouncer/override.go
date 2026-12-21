@@ -40,12 +40,13 @@ func (s *shortOverrides) ranOut(source string, now time.Time) bool {
 	return ok && !now.Before(ban.banEnd)
 }
 
-// forgetEnded drops the decisions that ended before now, which the LAPI no
-// longer lists.
+// forgetEnded drops the decisions that ended over a minute ago, which the LAPI
+// no longer lists. Their recorded ends are rounded, so one may still be listed
+// right after its own.
 func (s *shortOverrides) forgetEnded(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maps.DeleteFunc(s.bans, func(_ string, ban shortOverride) bool {
-		return ban.decisionEnd.Before(now)
+		return ban.decisionEnd.Before(now.Add(-time.Minute))
 	})
 }

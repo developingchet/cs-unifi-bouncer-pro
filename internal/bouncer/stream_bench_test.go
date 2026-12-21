@@ -49,7 +49,7 @@ func BenchmarkDecisionBlock(b *testing.B) {
 	ctx := context.Background()
 	next := 1
 	for b.Loop() {
-		bnc.handleDecisionBlock(ctx, banBlock(next, blockSize), "stream")
+		bnc.handleDecisionBlock(ctx, banBlock(next, blockSize), "stream", time.Now())
 		next += blockSize
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*blockSize), "ns/decision")

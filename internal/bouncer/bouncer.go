@@ -43,8 +43,8 @@ type Bouncer struct {
 	// resyncRejected holds the sources of decisions the filter rejected on
 	// the last resync. Only the resync goroutine touches it.
 	resyncRejected map[string]struct{}
-	// resyncEmpty is set when the last resync found no active decision. Only
-	// the resync goroutine touches it.
+	// resyncEmpty is set when the last resync found no active decision while
+	// claims were held. Only the resync goroutine touches it.
 	resyncEmpty bool
 	// resyncDeleted tracks stream deletions that race with a resync.
 	resyncDeleted resyncDeletions
@@ -227,16 +227,17 @@ func (b *Bouncer) completeStartupSync() {
 func (b *Bouncer) processStream(ctx context.Context) error {
 	runErr := make(chan error, 1)
 	child, cancel := context.WithCancel(ctx)
+	blocks := make(chan decisionBlock)
 	stopped := make(chan struct{})
-	go func() { defer close(stopped); runErr <- b.streamBnc.Run(child) }()
-	err := b.consumeStream(child, b.streamBnc.Stream, runErr)
+	go func() { defer close(stopped); runErr <- b.pollStream(child, blocks) }()
+	err := b.consumeStream(child, blocks, runErr)
 	cancel()
 	<-stopped
 	return err
 }
 
 // consumeStream applies decision blocks until ctx ends or the stream fails.
-func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.DecisionsStreamResponse, runErr <-chan error) error {
+func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan decisionBlock, runErr <-chan error) error {
 	durable := false
 	for {
 		select {
@@ -244,17 +245,17 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.Decis
 			return nil
 		case err := <-runErr:
 			return streamResult(ctx, err)
-		case decisions, ok := <-stream:
+		case block, ok := <-stream:
 			if !ok {
 				select {
 				case <-ctx.Done():
 					return nil
 				default:
-					// Run closes the stream immediately before returning its error.
+					// The stream is closed immediately before its error is sent.
 					return streamError(<-runErr)
 				}
 			}
-			if decisions == nil {
+			if block.decisions == nil {
 				continue
 			}
 			if !durable && !b.cfg.DryRun {
@@ -262,7 +263,7 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.Decis
 					return fmt.Errorf("begin startup snapshot: %w", err)
 				}
 			}
-			complete := b.handleDecisionBlock(ctx, decisions, "stream")
+			complete := b.handleDecisionBlock(ctx, block.decisions, "stream", block.at)
 			if !complete {
 				// A persistence failure or shutdown can cut a block short. The callbacks
 				// assume every active decision has been applied, so after a
@@ -330,15 +331,10 @@ const decisionBatchSize = 500
 // handleDecisionBlock applies one batch of decisions, new ones before
 // deleted ones, in batches of up to decisionBatchSize. source labels the
 // decisions_processed metric: "stream" for the LAPI stream, "resync" for the
-// periodic full pull. It reports false when ctx ended before every decision
-// of the block was admitted.
-func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string) (complete bool) {
-	return b.handleDecisionsFrom(ctx, decisions, source, time.Now())
-}
-
-// handleDecisionsFrom is handleDecisionBlock for decisions the LAPI reported
-// at the given time, which their remaining durations count from.
-func (b *Bouncer) handleDecisionsFrom(ctx context.Context, decisions *models.DecisionsStreamResponse, source string, at time.Time) (complete bool) {
+// periodic full pull. at is when the LAPI reported the decisions, which their
+// remaining durations count from. It reports false when ctx ended before every
+// decision of the block was admitted.
+func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string, at time.Time) (complete bool) {
 	if decisions == nil {
 		b.log.Warn().Msg("ignoring empty CrowdSec decision block")
 		return true

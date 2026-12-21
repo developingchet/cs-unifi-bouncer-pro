@@ -42,7 +42,7 @@ func TestDecisionBlockBatchesStoreWrites(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b, store, fwMgr := newBatchBouncer(t)
-			b.handleDecisionBlock(context.Background(), banBlock(1, tt.bans), "stream")
+			b.handleDecisionBlock(context.Background(), banBlock(1, tt.bans), "stream", time.Now())
 
 			for method, want := range map[string]int{
 				"BanPutMany": 2 * tt.batches, "RecordEvents": tt.batches,
@@ -84,7 +84,7 @@ func TestDecisionBlockKeepsDecisionOrder(t *testing.T) {
 	block.Deleted = []*models.Decision{block.New[0]}
 	first, second := *block.New[0].Value, *block.New[1].Value
 
-	b.handleDecisionBlock(context.Background(), block, "stream")
+	b.handleDecisionBlock(context.Background(), block, "stream", time.Now())
 
 	if banned, _ := store.BanExists(first); banned {
 		t.Errorf("%s still banned after its decision was deleted in the same block", first)
@@ -115,7 +115,7 @@ func TestDecisionBlockClaimsOneAddressTwice(t *testing.T) {
 	block.New[1].Value = block.New[0].Value
 	ip := *block.New[0].Value
 
-	b.handleDecisionBlock(context.Background(), block, "stream")
+	b.handleDecisionBlock(context.Background(), block, "stream", time.Now())
 
 	entry, err := store.BanGet(ip)
 	if err != nil || entry == nil {
@@ -144,7 +144,7 @@ func TestDecisionBlockStoreFailureFailsBatch(t *testing.T) {
 		return errs
 	}
 
-	b.handleDecisionBlock(context.Background(), banBlock(1, 3), "stream")
+	b.handleDecisionBlock(context.Background(), banBlock(1, 3), "stream", time.Now())
 
 	if len(errs) != 3 || slices.Contains(errs, nil) {
 		t.Errorf("job errors = %v, want an error for each of 3 jobs", errs)
@@ -165,7 +165,7 @@ func TestDecisionBlockAppliesBeforeRateLimitWait(t *testing.T) {
 		return make([]error, len(jobs))
 	}
 
-	b.handleDecisionBlock(context.Background(), banBlock(1, 4), "stream")
+	b.handleDecisionBlock(context.Background(), banBlock(1, 4), "stream", time.Now())
 
 	if !slices.Equal(sizes, []int{2, 1, 1}) {
 		t.Errorf("batch sizes = %v, want [2 1 1]: the burst, then one per token", sizes)
