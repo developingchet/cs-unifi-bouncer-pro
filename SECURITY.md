@@ -139,15 +139,16 @@ The allowlist is grouped into four categories:
 #### 32-bit ARM variants
 
 On `linux/arm/v7` the kernel has separate calls for 64-bit offsets and times. The
-profile allows the variant of each call it allows above, so the published armv7
-image runs under it too. `scripts/validate-seccomp.sh` fails when one is missing;
-CI runs the profile itself on amd64 only.
+profile allows those in the table, so that the published armv7 image can run under
+it too. `scripts/validate-seccomp.sh` fails when one of them is missing while the
+call it stands in for is allowed. CI runs the profile itself on amd64 only.
 
-| Syscall | Variant of |
+| Syscall | Stands in for |
 |---|---|
 | `mmap2` | `mmap` |
 | `open` | `openat`; the Go runtime uses it on 32-bit ARM to read files in `/proc` and `/sys` at startup |
-| `fstat64` / `fstatat64` / `stat64` / `fstatfs64` / `statfs64` | `fstat` / `newfstatat` / `stat` / `fstatfs` |
+| `fstat64` / `fstatat64` / `stat64` | `fstat` / `newfstatat` / `stat` |
+| `fstatfs64` / `statfs64` | `fstatfs` |
 | `ftruncate64` / `_llseek` / `fcntl64` | `ftruncate` / `lseek` / `fcntl` |
 | `futex_time64` / `clock_gettime64` / `clock_nanosleep_time64` | `futex` / `clock_gettime` / `clock_nanosleep` |
 | `ppoll_time64` / `pselect6_time64` | `ppoll` / `pselect6` |

@@ -62,14 +62,16 @@ if [ ${#MISSING[@]} -gt 0 ]; then
   echo "(This may be intentional for a minimal profile — review before merging)"
 fi
 
-# 32-bit ARM has its own variants of some calls. A profile that lists the
-# architecture has to allow the variant of every such call it allows, or the
-# linux/arm/v7 image fails where the 64-bit ones run.
+# On 32-bit ARM the image makes other calls in place of some of the 64-bit
+# ones. A profile that lists the architecture and allows the call on the left
+# has to allow the one on the right, or the linux/arm/v7 image fails where the
+# others run.
 ARM_VARIANTS=(
   "clock_gettime:clock_gettime64" "clock_nanosleep:clock_nanosleep_time64"
-  "fcntl:fcntl64" "fstat:fstat64" "fstatfs:fstatfs64" "ftruncate:ftruncate64"
-  "futex:futex_time64" "lseek:_llseek" "mmap:mmap2" "newfstatat:fstatat64"
-  "ppoll:ppoll_time64" "pselect6:pselect6_time64" "stat:stat64"
+  "fcntl:fcntl64" "fstat:fstat64" "fstatfs:fstatfs64" "fstatfs:statfs64"
+  "ftruncate:ftruncate64" "futex:futex_time64" "lseek:_llseek" "mmap:mmap2"
+  "newfstatat:fstatat64" "openat:open" "ppoll:ppoll_time64"
+  "pselect6:pselect6_time64" "stat:stat64"
   "timerfd_gettime:timerfd_gettime64" "timerfd_settime:timerfd_settime64"
 )
 if jq -e '(.architectures // []) | index("SCMP_ARCH_ARM")' "$PROFILE" > /dev/null; then

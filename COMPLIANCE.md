@@ -121,8 +121,9 @@ CI validation runs on every push and pull request in two stages
 (`.github/workflows/ci.yml`):
 
 1. Job **"Validate Seccomp Profile"** (`validate-seccomp`) — static JSON
-   validation via `scripts/validate-seccomp.sh`, which also fails when the
-   32-bit ARM variant of an allowed syscall is missing.
+   validation via `scripts/validate-seccomp.sh`, which also fails when
+   the profile allows a syscall but not the 32-bit ARM call that stands in for
+   it, as listed in `SECURITY.md`.
 
 2. Job **"Seccomp Integration Test"** (`test-seccomp`) — builds the production
    image for linux/amd64 and runs it under the profile with `--cap-drop ALL` and
