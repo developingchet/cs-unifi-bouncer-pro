@@ -57,7 +57,7 @@ For full setup including CrowdSec registration, TLS, multi-site, and Docker Secr
 - **Shard rebalance** — merges under-filled shards after bans expire (`SHARD_MERGE_THRESHOLD`)
 - **Circuit breaker** — configurable failure threshold and cooldown; suspends syncs when the controller is unhealthy
 - **Crash-safe bbolt persistence** — bans are recorded before the controller write; startup and periodic reconciles correct drift
-- **28 Prometheus metrics** — decisions, API calls, active bans, unsynced bans, shard occupancy, decision latency, circuit breaker state
+- **More than 30 Prometheus metrics** — decisions, API calls, active bans, unsynced bans, shard occupancy, decision latency, circuit breaker state
 - **Decision latency histogram** — time from receiving a ban to recording it in the ban database and its shard
 - **CrowdSec usage-metrics** — decision telemetry pushed to LAPI `/v1/usage-metrics` (default: 30 min; configurable)
 - **Egress blocking** — optional `EGRESS_ZONE_PAIRS` stops hosts in zones such as a DMZ or IoT network from connecting out to banned addresses, using the same ban lists
@@ -103,7 +103,7 @@ Sensitive variables (`UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD`, `CROWD
 |-----|-------------|
 | `latest` | stable, always points to the newest release |
 | `2.5.0` (also `v2.5.0`) | exact version, recommended for production |
-| `2.4` | minor-pinned |
+| `2.5` | minor-pinned |
 | `2` | major-pinned |
 
 ---

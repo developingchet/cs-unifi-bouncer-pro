@@ -82,6 +82,8 @@ spec:
               port: health
             initialDelaySeconds: 10
             periodSeconds: 15
+            # /readyz waits up to 10 seconds for the controller and the LAPI.
+            timeoutSeconds: 11
             failureThreshold: 3
           # A periodic resync decodes the whole LAPI decision list into
           # memory, accepting a response of up to 64 MiB and 500k decisions.

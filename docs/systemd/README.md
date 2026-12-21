@@ -17,6 +17,9 @@
    sudo nano /etc/cs-unifi-bouncer-pro/bouncer.env
    ```
 
+   Put comments on lines of their own: systemd keeps a `# ...` behind a value
+   as part of the value.
+
 3. **Install the unit file**:
    ```bash
    sudo cp docs/systemd/cs-unifi-bouncer-pro.service /etc/systemd/system/

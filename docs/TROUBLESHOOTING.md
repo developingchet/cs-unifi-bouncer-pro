@@ -264,6 +264,8 @@ or `create data dir: mkdir ...: operation not permitted`.
 "readv"
 ```
 
+On 32-bit ARM a profile also needs the kernel's variants of the common calls, such as `mmap2`, `fstat64`, `fcntl64` and `futex_time64`; without them the container dies before it logs anything. [SECURITY.md](../SECURITY.md#32-bit-arm-variants) lists them.
+
 Then recreate the container so it picks up the profile:
 
 ```bash
@@ -335,7 +337,7 @@ after a restart returns every active decision.
 
 **Fix:** The bouncer re-reads every active decision each
 `CROWDSEC_RESYNC_INTERVAL` (default `1h`) and applies the ones it has no
-record of, logging `CrowdSec resync applied decisions the stream missed`.
+record of, logging `CrowdSec resync applied changes the stream missed`.
 Lower the interval (minimum `5m`) to recover them sooner, or restart the
 bouncer.
 
@@ -354,14 +356,21 @@ decisions`.
 
 **Cause:** The resync reads every active decision from the LAPI and refuses a
 response over 64 MiB or 500,000 decisions, which bounds the memory it needs.
-Nothing from a refused response is applied. The decision stream is not
-affected; only decisions the stream skipped are not recovered.
+Nothing from a refused response is applied and no ban is lifted because of it.
+The decision stream is not affected; only new decisions and deletions the
+stream skipped are not recovered.
 
 **Fix:** Reduce the number of active decisions, for example by subscribing to
 fewer blocklists, or set `CROWDSEC_RESYNC_INTERVAL=0` to turn the resync off
 and restart the bouncer when you need to recover skipped decisions. The error
 `decode decision list: unexpected data after the decision list` means the LAPI
 response was malformed; check what sits between the bouncer and the LAPI.
+
+A resync that logs `CrowdSec lists no active decision; bans are kept until the
+next resync confirms it` read an empty list although CrowdSec bans are stored.
+If the LAPI lost its database or was replaced, restore it before the next
+resync, which otherwise lifts those bans. If CrowdSec really has no decisions
+left, nothing needs doing.
 
 ---
 
@@ -518,6 +527,10 @@ Failures are logged as `initial Cloudflare whitelist sync FAILED ...` at startup
 | `resolve source zone "..."` or `resolve destination zone "..."` | Zone name in `CLOUDFLARE_ZONE_PAIRS` is wrong | Check the zone names in the UniFi console; zone names are case-sensitive |
 | `fetch Cloudflare IPv4: ...` or `fetch Cloudflare IPv6: ...` | Cannot reach the Cloudflare IP list URL | Check outbound internet access from the container; verify `CLOUDFLARE_IPV4_URL` / `CLOUDFLARE_IPV6_URL` |
 
+A site on the classic firewall has no zones to allow traffic between and is skipped, with a debug line.
+
+A `crowdsec-whitelist-cloudflare-*` policy without a description comes from an early release and is not touched: only policies with the description the bouncer sets count as its own. If one is left over, delete it in the UniFi console. Until then the lists it references cannot be deleted either.
+
 ### Cloudflare whitelist blocks legitimate traffic
 
 **Symptom:** Traffic from Cloudflare IPs is being dropped despite the whitelist being enabled.
@@ -657,6 +670,10 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro reconcile
 
 At `LOG_LEVEL=debug` each processed deletion logs `job applied` with `"action":"delete"`. An address stays banned while another source (a blocklist, a manual ban, a second CrowdSec decision) still claims it; the history that `status ip` prints shows, in its `ORIGIN` column, which sources banned it.
 
+A deletion the stream missed is found by the next resync (`CROWDSEC_RESYNC_INTERVAL`, default `1h`), which lifts bans whose decision CrowdSec no longer lists. With the resync off, the ban ends at its expiry.
+
+With `BLOCK_SCENARIO_DURATION_MAP`, a ban longer than its decision stays after the decision ran out. Deleting a decision before its end lifts the ban; once the decision has ended there is nothing left to delete in CrowdSec, so use the bouncer's `unban` command.
+
 The reconcile command compares the ban database with the current UniFi firewall state and removes any IPs not in the active ban list.
 
 ---
@@ -753,7 +770,7 @@ The cleanup requires ownership evidence from the database or a static name prefi
 **Symptom:**
 
 ```json
-{"level":"warn","error":"...","msg":"SyncDirty after decision block failed"}
+{"level":"warn","error":"...","msg":"decision writes pending, retrying on next poll"}
 ```
 
 usually preceded by an error-level `shard sync failed, will retry next tick` naming the shard.

@@ -109,7 +109,8 @@ GHCR.
 - Profile path: `security/seccomp-unifi.json`
 - Default action: `SCMP_ACT_ERRNO` — all syscalls are denied unless explicitly
   listed.
-- Allowlist: the syscalls required by the Go runtime, bbolt, and TLS network I/O.
+- Allowlist: the syscalls required by the Go runtime, bbolt, and TLS network I/O,
+  with the variants 32-bit ARM uses in their place.
 - Namespaces: `clone` is allowed only when none of the namespace flags
   (`CLONE_NEWNS`, `CLONE_NEWCGROUP`, `CLONE_NEWUTS`, `CLONE_NEWIPC`,
   `CLONE_NEWUSER`, `CLONE_NEWPID`, `CLONE_NEWNET`) are set. `clone3` returns
@@ -120,10 +121,11 @@ CI validation runs on every push and pull request in two stages
 (`.github/workflows/ci.yml`):
 
 1. Job **"Validate Seccomp Profile"** (`validate-seccomp`) — static JSON
-   validation via `scripts/validate-seccomp.sh`.
+   validation via `scripts/validate-seccomp.sh`, which also fails when the
+   32-bit ARM variant of an allowed syscall is missing.
 
 2. Job **"Seccomp Integration Test"** (`test-seccomp`) — builds the production
-   image and runs it under the profile with `--cap-drop ALL` and
+   image for linux/amd64 and runs it under the profile with `--cap-drop ALL` and
    `no-new-privileges:true`: first `version`, then `reconcile` against an
    empty data volume and an unreachable controller, which must open the
    database and fail on the connection (exit 1). Exit code 159 (SIGSYS) or
@@ -242,7 +244,7 @@ cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.5.0 \
 sha256sum --check checksums.txt
 
 # Count allowed syscalls in the seccomp profile
-jq '.syscalls[0].names | length' security/seccomp-unifi.json
+jq '[.syscalls[] | select(.action == "SCMP_ACT_ALLOW") | .names[]] | length' security/seccomp-unifi.json
 
 # Audit Go dependency versions
 go list -m -json all | jq '{module: .Path, version: .Version}'
