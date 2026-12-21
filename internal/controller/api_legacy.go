@@ -119,13 +119,7 @@ func createFirewallRule(ctx context.Context, c *unifiClient, site string, r Fire
 	if err := json.Unmarshal(raw, &created); err != nil {
 		return FirewallRule{}, err
 	}
-	return FirewallRule{
-		ID:        created.ID,
-		Name:      created.Name,
-		RuleIndex: created.RuleIndex,
-		Action:    created.Action,
-		Ruleset:   created.Ruleset,
-	}, nil
+	return FirewallRule(created), nil
 }
 
 func updateFirewallRule(ctx context.Context, c *unifiClient, site string, r FirewallRule) error {

@@ -307,7 +307,9 @@ func (s *sessionManager) login(ctx context.Context) error {
 // Only a refusal of the credentials is an ErrUnauthorized: the Network
 // Application answers a wrong password with 400, UniFi OS with 401 or 403.
 // Anything else, such as UniFi OS answering 404 while it starts, says
-// nothing about the credentials.
+// nothing about the credentials and is an ErrHTTPStatus. That includes the
+// 404, because an ErrNotFound would tell the caller that the object its
+// request was for is gone.
 func loginStatusError(resp *http.Response, loginPath string, now time.Time) error {
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
@@ -322,6 +324,6 @@ func loginStatusError(resp *http.Response, loginPath string, now time.Time) erro
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
 		return &ErrUnauthorized{Msg: fmt.Sprintf("login at %s returned HTTP %d; check UNIFI_USERNAME and UNIFI_PASSWORD", loginPath, resp.StatusCode)}
 	default:
-		return fmt.Errorf("login at %s returned HTTP %d", loginPath, resp.StatusCode)
+		return fmt.Errorf("login at %s: %w", loginPath, &ErrHTTPStatus{Code: resp.StatusCode})
 	}
 }

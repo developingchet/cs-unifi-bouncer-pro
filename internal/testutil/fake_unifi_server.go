@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,6 +190,14 @@ func (s *FakeUnifiServer) APIKey() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.validAPIKey
+}
+
+// ExpireSessions ends every session, so requests carrying their cookies get a
+// 401 until the client logs in again.
+func (s *FakeUnifiServer) ExpireSessions() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.sessions)
 }
 
 // Close shuts down the server.
@@ -550,14 +559,20 @@ func (s *FakeUnifiServer) handleGroups(w http.ResponseWriter, r *http.Request, b
 			return
 		}
 		g.ID = id
+		found := false
 		s.mu.Lock()
 		for i, existing := range s.groups[site] {
 			if existing.ID == id {
 				s.groups[site][i] = g
+				found = true
 				break
 			}
 		}
 		s.mu.Unlock()
+		if !found {
+			writeLegacyIDInvalid(w)
+			return
+		}
 		writeLegacyResp(w)
 
 	case http.MethodDelete:
@@ -580,6 +595,28 @@ func (s *FakeUnifiServer) handleGroups(w http.ResponseWriter, r *http.Request, b
 	}
 }
 
+// writeLegacyIDInvalid answers a write to an ID the site does not hold, as the
+// classic API does.
+func writeLegacyIDInvalid(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]any{
+		"meta": map[string]string{"rc": "error", "msg": "api.err.IdInvalid"}, "data": []any{}})
+}
+
+// ruleIndexHeld reports whether another rule of ru's ruleset holds ru's index.
+// The caller holds s.mu.
+func (s *FakeUnifiServer) ruleIndexHeld(site string, ru fakeRule) bool {
+	return slices.ContainsFunc(s.rules[site], func(existing fakeRule) bool {
+		return existing.ID != ru.ID && existing.Ruleset == ru.Ruleset && existing.RuleIndex == ru.RuleIndex
+	})
+}
+
+// writeRuleIndexExisted answers a rule whose index is taken in its ruleset, as
+// the classic API does.
+func writeRuleIndexExisted(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]any{
+		"meta": map[string]string{"rc": "error", "msg": "api.err.FirewallRuleIndexExisted"}, "data": []any{}})
+}
+
 func (s *FakeUnifiServer) handleRules(w http.ResponseWriter, r *http.Request, body []byte, site, id string) {
 	switch r.Method {
 	case http.MethodGet:
@@ -598,9 +635,16 @@ func (s *FakeUnifiServer) handleRules(w http.ResponseWriter, r *http.Request, bo
 			return
 		}
 		s.mu.Lock()
-		ru.ID = s.newID()
-		s.rules[site] = append(s.rules[site], ru)
+		conflict := s.ruleIndexHeld(site, ru)
+		if !conflict {
+			ru.ID = s.newID()
+			s.rules[site] = append(s.rules[site], ru)
+		}
 		s.mu.Unlock()
+		if conflict {
+			writeRuleIndexExisted(w)
+			return
+		}
 		writeLegacyResp(w, ru)
 
 	case http.MethodPut:
@@ -613,14 +657,27 @@ func (s *FakeUnifiServer) handleRules(w http.ResponseWriter, r *http.Request, bo
 			return
 		}
 		ru.ID = id
+		found := false
 		s.mu.Lock()
+		conflict := s.ruleIndexHeld(site, ru)
 		for i, existing := range s.rules[site] {
 			if existing.ID == id {
-				s.rules[site][i] = ru
+				if !conflict {
+					s.rules[site][i] = ru
+				}
+				found = true
 				break
 			}
 		}
 		s.mu.Unlock()
+		if found && conflict {
+			writeRuleIndexExisted(w)
+			return
+		}
+		if !found {
+			writeLegacyIDInvalid(w)
+			return
+		}
 		writeLegacyResp(w)
 
 	case http.MethodDelete:

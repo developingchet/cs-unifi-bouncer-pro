@@ -38,7 +38,7 @@ func TestRemovedShardsLeaveNoMetricSeries(t *testing.T) {
 		metrics.ShardSyncTotal.Reset()
 		metrics.ShardSyncDuration.Reset()
 		sm := newV4ShardManager(t, 10, testutil.NewMockController(), newBboltStore(t))
-		shard0 := makeActiveShard(t, sm, 0, 7)
+		shard0 := makeActiveShard(t, sm, 0, 6)
 		shard1 := makeActiveShard(t, sm, 1, 3)
 		setupShards(t, sm, []*Shard{shard0, shard1})
 		for _, s := range []*Shard{shard0, shard1} {

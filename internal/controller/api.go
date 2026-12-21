@@ -80,6 +80,24 @@ func checkLegacyResponse(code, message string) error {
 	return fmt.Errorf("UniFi API error: %s", message)
 }
 
+// checkWriteResponse returns the refusal a classic API write can carry in a 2xx
+// answer ("meta":{"rc":"error"}), typed as it would be with a 400. A body that
+// is empty or has no classic envelope, as the integration API sends, is a write
+// that succeeded.
+func checkWriteResponse(resp *http.Response, req *http.Request) error {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	var body struct {
+		Meta struct {
+			RC string `json:"rc"`
+		} `json:"meta"`
+	}
+	_ = json.Unmarshal(raw, &body) // leaves the code empty for any other body
+	if body.Meta.RC == "" || body.Meta.RC == "ok" {
+		return nil
+	}
+	return refusedRequestError(raw[:min(len(raw), maxErrorBodyBytes)], req)
+}
+
 func doPOSTv2(ctx context.Context, c *unifiClient, url, endpoint string, payload interface{}) (json.RawMessage, error) {
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -120,8 +138,8 @@ func doPUT(ctx context.Context, c *unifiClient, url, endpoint string, payload in
 		if err != nil {
 			return err
 		}
-		_ = resp.Body.Close()
-		return nil
+		defer resp.Body.Close()
+		return checkWriteResponse(resp, req)
 	})
 }
 
@@ -135,8 +153,8 @@ func doDELETE(ctx context.Context, c *unifiClient, url, endpoint string) error {
 		if err != nil {
 			return err
 		}
-		_ = resp.Body.Close()
-		return nil
+		defer resp.Body.Close()
+		return checkWriteResponse(resp, req)
 	})
 }
 

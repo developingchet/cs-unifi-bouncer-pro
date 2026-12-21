@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 )
 
@@ -71,13 +72,13 @@ func makePendingShard(t *testing.T, sm *ShardManager, idx, ipCount int) *Shard {
 }
 
 // TestRebalance_TwoHalfFullMerge verifies that two half-full shards are merged:
-// shard0 (7 IPs, anchor) receives donor shard1 (3 IPs), shard1 transitions to Draining.
+// shard0 (6 IPs, anchor) receives donor shard1 (3 IPs), shard1 transitions to Draining.
 func TestRebalance_TwoHalfFullMerge(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
 	sm := newV4ShardManager(t, 10, ctrl, store)
 
-	shard0 := makeActiveShard(t, sm, 0, 7)
+	shard0 := makeActiveShard(t, sm, 0, 6)
 	shard1 := makeActiveShard(t, sm, 1, 3)
 	setupShards(t, sm, []*Shard{shard0, shard1})
 
@@ -89,8 +90,8 @@ func TestRebalance_TwoHalfFullMerge(t *testing.T) {
 	if shard1.State != ShardStateDraining {
 		t.Errorf("shard1.State = %v; want ShardStateDraining", shard1.State)
 	}
-	if got := shard0.IPs.Len(); got != 10 {
-		t.Errorf("shard0.IPs.Len() = %d; want 10", got)
+	if got := shard0.IPs.Len(); got != 9 {
+		t.Errorf("shard0.IPs.Len() = %d; want 9", got)
 	}
 	if got := shard1.IPs.Len(); got != 0 {
 		t.Errorf("shard1.IPs.Len() = %d; want 0 (donor was cleared)", got)
@@ -187,7 +188,7 @@ func TestRebalance_NegativeThresholdDisables(t *testing.T) {
 	sm := newV4ShardManager(t, 10, ctrl, store)
 	sm.SetMergeThreshold(-1) // disable
 
-	shard0 := makeActiveShard(t, sm, 0, 7)
+	shard0 := makeActiveShard(t, sm, 0, 6)
 	shard1 := makeActiveShard(t, sm, 1, 3)
 	setupShards(t, sm, []*Shard{shard0, shard1})
 
@@ -199,7 +200,56 @@ func TestRebalance_NegativeThresholdDisables(t *testing.T) {
 	if shard1.State != ShardStateActive {
 		t.Errorf("shard1.State = %v; want ShardStateActive (no change when disabled)", shard1.State)
 	}
-	if got := shard0.IPs.Len(); got != 7 {
-		t.Errorf("shard0.IPs.Len() = %d; want 7 (unchanged)", got)
+	if got := shard0.IPs.Len(); got != 6 {
+		t.Errorf("shard0.IPs.Len() = %d; want 6 (unchanged)", got)
+	}
+}
+
+func TestRebalance_LeavesHeadroomInTheTarget(t *testing.T) {
+	tests := []struct {
+		capacity, target, donor int
+		merged                  bool
+	}{
+		{10, 7, 3, false}, // would fill the target
+		{10, 6, 3, true},
+		{10, 10, 0, false}, // an empty shard is the headroom of a full one
+		{200, 185, 6, false},
+		{200, 184, 6, true}, // exactly 5% left
+	}
+	for _, tt := range tests {
+		sm := newV4ShardManager(t, tt.capacity, testutil.NewMockController(), newBboltStore(t))
+		setupShards(t, sm, []*Shard{makeActiveShard(t, sm, 0, tt.target), makeActiveShard(t, sm, 1, tt.donor)})
+		if got := sm.Rebalance(context.Background()) == 1; got != tt.merged {
+			t.Errorf("capacity %d, %d+%d members: merged = %v, want %v", tt.capacity, tt.target, tt.donor, got, tt.merged)
+		}
+	}
+}
+
+// TestBanCountAtTheCapacityEdgeKeepsItsShards: bans coming and going around a
+// multiple of the capacity must not create and delete a list each time.
+func TestBanCountAtTheCapacityEdgeKeepsItsShards(t *testing.T) {
+	ctx := context.Background()
+	m, ctrl, _ := ensuredManager(t, zoneManagerConfig(config.ZonePair{Src: "wan", Dst: "lan"}))
+	for i := range 6 { // the capacity is 5
+		applyBan(t, m, fmt.Sprintf("198.51.100.%d", i+1))
+	}
+	if err := m.SyncDirty(ctx, []string{testSite}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.ResetCalls()
+	for range 10 {
+		liftBan(t, m, "198.51.100.6")
+		if err := m.SyncDirty(ctx, []string{testSite}); err != nil {
+			t.Fatal(err)
+		}
+		applyBan(t, m, "198.51.100.6")
+		if err := m.SyncDirty(ctx, []string{testSite}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, call := range []string{"CreateTrafficMatchingList", "DeleteTrafficMatchingList", "CreateZonePolicy", "DeleteZonePolicy"} {
+		if got := ctrl.Calls(call); got != 0 {
+			t.Errorf("%s called %d times", call, got)
+		}
 	}
 }

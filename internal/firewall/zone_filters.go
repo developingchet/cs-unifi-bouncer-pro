@@ -6,7 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,23 +149,50 @@ func (zm *ZoneManager) ensurePortTML(ctx context.Context, site, name string, por
 }
 
 // ensureIPTML creates an IP-address TML without mutating an active filter.
+// Addresses are written in canonical form, so 2001:DB8::10 and 2001:db8::10
+// name the same list.
 func (zm *ZoneManager) ensureIPTML(ctx context.Context, site, name, tmlType string, ips []string, existingByName map[string]controller.TrafficMatchingList) (string, error) {
 	items := make([]controller.TrafficMatchingListItem, 0, len(ips))
 	for _, ip := range ips {
-		itemType := "IP_ADDRESS"
-		if strings.Contains(ip, "/") {
-			itemType = "SUBNET"
+		value := canonicalFilterIP(ip)
+		item := controller.TrafficMatchingListItem{Type: addressItemType(value), Value: value}
+		if !slices.Contains(items, item) {
+			items = append(items, item)
 		}
-		items = append(items, controller.TrafficMatchingListItem{Type: itemType, Value: ip})
 	}
 
 	return zm.ensureImmutableFilterTML(ctx, site, name, tmlType, items, existingByName)
 }
 
-func (zm *ZoneManager) ensureImmutableFilterTML(ctx context.Context, site, baseName, tmlType string, items []controller.TrafficMatchingListItem, existingByName map[string]controller.TrafficMatchingList) (string, error) {
-	if found, ok := existingByName[baseName]; ok && found.Type == tmlType && tmlItemsMatch(found.Items, items) {
-		return found.ID, nil
+// canonicalFilterIP returns ip, an address or CIDR, in the form the ban lists
+// use: lower-case compressed IPv6, IPv4-mapped addresses as IPv4, prefixes
+// without host bits, and a prefix of one address as the bare address. A value
+// that does not parse is returned as it is.
+func canonicalFilterIP(ip string) string {
+	if addr, err := netip.ParseAddr(ip); err == nil {
+		return addr.Unmap().String()
 	}
+	prefix, err := netip.ParsePrefix(ip)
+	if err != nil {
+		return ip
+	}
+	if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+		prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+	}
+	if prefix.IsSingleIP() {
+		return prefix.Addr().String()
+	}
+	return prefix.Masked().String()
+}
+
+// ensureImmutableFilterTML returns the ID of a list holding exactly items,
+// creating it when there is none. A list is never changed in place, since a
+// policy may be using it: when the base name is taken by other contents, after
+// a configuration change or an edit in the UniFi UI, the list gets the name
+// with a hash of its contents, and when that one was edited too, a number after
+// the hash. The policies then move to the new list and the orphan cleanup
+// removes the old one.
+func (zm *ZoneManager) ensureImmutableFilterTML(ctx context.Context, site, baseName, tmlType string, items []controller.TrafficMatchingListItem, existingByName map[string]controller.TrafficMatchingList) (string, error) {
 	values := make([]string, 0, len(items))
 	for _, item := range items {
 		values = append(values, item.Type+":"+item.Value)
@@ -170,15 +200,24 @@ func (zm *ZoneManager) ensureImmutableFilterTML(ctx context.Context, site, baseN
 	sort.Strings(values)
 	digest := sha256.Sum256([]byte(tmlType + ":" + strings.Join(values, ",")))
 	versionedName := baseName + "-" + hex.EncodeToString(digest[:6])
-	if found, ok := existingByName[versionedName]; ok {
-		if found.Type != tmlType || !tmlItemsMatch(found.Items, items) {
-			return "", fmt.Errorf("filter TML %s has unexpected contents", versionedName)
+	name := ""
+	// One more candidate than there are lists always leaves a free name.
+	for i := range len(existingByName) + 2 {
+		candidate := versionedName
+		switch i {
+		case 0:
+			candidate = baseName
+		case 1:
+		default:
+			candidate += "-" + strconv.Itoa(i)
 		}
-		return found.ID, nil
-	}
-	name := baseName
-	if _, exists := existingByName[baseName]; exists {
-		name = versionedName
+		found, exists := existingByName[candidate]
+		if exists && found.Type == tmlType && tmlItemsMatch(found.Items, items) {
+			return found.ID, nil
+		}
+		if !exists && name == "" {
+			name = candidate
+		}
 	}
 	if zm.preview {
 		return "planned:" + name, nil
@@ -195,22 +234,25 @@ func (zm *ZoneManager) ensureImmutableFilterTML(ctx context.Context, site, baseN
 	return created.ID, nil
 }
 
+// tmlItemsMatch reports whether both item lists match the same traffic. How an
+// address is written, the order and duplicates make no difference: a controller
+// that stores a list in its own notation would otherwise look edited at every
+// check.
 func tmlItemsMatch(existing, desired []controller.TrafficMatchingListItem) bool {
-	if len(existing) != len(desired) {
-		return false
-	}
-	counts := make(map[string]int, len(existing))
-	for _, item := range existing {
-		counts[item.Type+":"+item.Value]++
-	}
-	for _, item := range desired {
-		key := item.Type + ":" + item.Value
-		counts[key]--
-		if counts[key] < 0 {
-			return false
+	return maps.Equal(tmlItemSet(existing), tmlItemSet(desired))
+}
+
+func tmlItemSet(items []controller.TrafficMatchingListItem) map[string]bool {
+	set := make(map[string]bool, len(items))
+	for _, item := range items {
+		switch item.Type {
+		case "IP_ADDRESS", "SUBNET":
+			set[canonicalFilterIP(item.Value)] = true
+		default:
+			set[item.Type+":"+item.Value] = true
 		}
 	}
-	return true
+	return set
 }
 
 // dstIPTML returns the destination IP list for a policy of the given family,

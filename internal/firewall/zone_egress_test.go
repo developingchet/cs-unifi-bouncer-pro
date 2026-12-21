@@ -142,7 +142,7 @@ func TestRemovedEgressPairDeletesItsPolicies(t *testing.T) {
 
 func TestPrunedShardDeletesEgressPolicy(t *testing.T) {
 	mgr, ctrl := egressSite(t, config.ZonePair{Src: "lan", Dst: "wan", Egress: true})
-	if err := mgr.ZoneManager().DeletePoliciesForShard(context.Background(), testSite, false, 0); err != nil {
+	if err := mgr.ZoneManager().DeletePoliciesForShard(context.Background(), testSite, "pruned-list", false, 0); err != nil {
 		t.Fatalf("DeletePoliciesForShard: %v", err)
 	}
 	if byName := policiesByName(t, ctrl); len(byName) != 0 {

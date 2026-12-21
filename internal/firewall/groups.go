@@ -70,9 +70,11 @@ type Shard struct {
 	// this shard. Prevents duplicate policy/rule deletion attempts on retry ticks.
 	onDrainedFired bool
 
-	// createFailures counts consecutive failed creates; createRetryAt is the
+	// createFailures counts consecutive failed creates, and createRefusals
+	// those among them that lengthen the backoff; createRetryAt is the
 	// earliest time the next create may be attempted.
 	createFailures int
+	createRefusals int
 	createRetryAt  time.Time
 
 	// rejected holds members the controller refused for this shard and when

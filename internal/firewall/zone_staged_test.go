@@ -142,3 +142,75 @@ func TestStagedPolicyWithForeignDescriptionIsKept(t *testing.T) {
 		t.Errorf("policies = %v, want the foreign policy kept", names)
 	}
 }
+
+// TestStagedPolicyOfAnOlderConfigurationIsDeleted covers a replacement that was
+// interrupted after staging its copy, followed by another change of ZONE_PAIRS:
+// no policy will ever match the copy, and until it is gone it keeps blocking
+// the old ports or pair.
+func TestStagedPolicyOfAnOlderConfigurationIsDeleted(t *testing.T) {
+	ctx := context.Background()
+	for name, next := range map[string]config.ZonePair{
+		"ports changed again": {Src: "wan", Dst: "lan", DstPorts: []int{22}},
+		"pair removed":        {Src: "wan", Dst: "dmz"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl, store := testutil.NewMockController(), testutil.NewMockStore()
+			ctrl.RefuseReferencedListDeletes()
+			startBanned(t, zoneManagerConfig(config.ZonePair{Src: "wan", Dst: "lan", DstPorts: []int{80}}), ctrl, store)
+			interrupted := NewManager(zoneManagerConfig(config.ZonePair{Src: "wan", Dst: "lan", DstPorts: []int{443}}),
+				ctrl, store, managerTestNamer(t), zerolog.Nop())
+			ctrl.SetError("DeleteZonePolicy", errors.New("timeout"))
+			if err := interrupted.EnsureInfrastructure(ctx, []string{testSite}); err != nil {
+				t.Fatal(err)
+			}
+			if policies, _ := ctrl.ListZonePolicies(ctx, testSite); len(policies) != 2 {
+				t.Fatalf("policies after the interruption = %+v, want the old one and a staged copy", policies)
+			}
+
+			m := startBanned(t, zoneManagerConfig(next), ctrl, store)
+			reconcileOnce(t, m)
+			if p := onlyPolicy(t, ctrl); strings.HasPrefix(p.Name, stagedPolicyPrefix) || p.DstZone != next.Dst {
+				t.Errorf("policy = %+v, want the one of the current pair", p)
+			}
+
+			if err := store.BanDelete(testBan); err != nil {
+				t.Fatal(err)
+			}
+			reconcileOnce(t, m)
+			lists, err := ctrl.ListTrafficMatchingLists(ctx, testSite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range lists {
+				if !isFilterTMLName(l.Name) {
+					t.Errorf("list %s is left without bans", l.Name)
+				}
+			}
+		})
+	}
+}
+
+// TestStagedPolicyOfADrainingShardIsKept: the addresses of a shard being merged
+// away count as moved only once its own policies were deleted.
+func TestStagedPolicyOfADrainingShardIsKept(t *testing.T) {
+	ctx := context.Background()
+	f := newStagedPolicyFixture(t)
+	staged := f.stagedCopy()
+	f.ctrl.SetPolicies(testSite, []controller.ZonePolicy{staged})
+	shard := f.shard.fam.Shards[0]
+	shard.State = ShardStateDraining
+
+	if err := f.zm.EnsurePolicies(ctx, testSite, f.shard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if names := f.policyNames(t); len(names) != 1 || names[0] != staged.Name {
+		t.Fatalf("policies = %v, want the staged copy kept", names)
+	}
+	shard.onDrainedFired = true
+	if err := f.zm.EnsurePolicies(ctx, testSite, f.shard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if names := f.policyNames(t); len(names) != 0 {
+		t.Errorf("policies = %v, want none once the shard's own policies are gone", names)
+	}
+}
