@@ -1,6 +1,6 @@
 # Upgrading
 
-## Unreleased
+## From 2.5 to 2.6
 
 - Zone discovery no longer fails when the controller lists a firewall policy without an ID, as some UniFi Network releases before 11 do for generated return policies. Such policies cannot be changed through the API and are left out of discovery. No configuration changes are required.
 - Every CrowdSec decision on an address is now applied, not only the longest one the LAPI selects. An address with several decisions stays banned until the last accepted one ends, and a decision excluded by a filter no longer hides one that passes. The first poll after the upgrade can therefore add bans. LAPI releases before 1.4.2 do not support this in the stream; the periodic resync covers them.
@@ -12,6 +12,12 @@
 - Kubernetes: add `timeoutSeconds: 11` to the readiness probe. `/readyz` can take up to 10 seconds, and the default limit is 1 second.
 - The Cloudflare whitelist skips sites on the classic firewall instead of failing for them, and logs a warning when no site is left.
 - Cloudflare `crowdsec-whitelist-cloudflare-*` policies without a description, left by early releases, are not removed by the bouncer. Delete them in the UniFi console.
+- A block policy or legacy rule you renamed in the UniFi UI gets its name back. If you also changed its action, description or list, it counts as yours: the bouncer keeps it, creates its own again, and no longer deletes it when a shard is pruned or on `drain`. While it uses one of the bouncer's lists, UniFi refuses to delete that list.
+- Legacy mode: when another rule holds a shard's rule index, the shard's rule uses the nearest free index below `LEGACY_RULE_INDEX_START_V4` or `_V6` and moves back once its own is free. Every sync used to fail in that case, and the shard had no block rule.
+- Port and destination lists edited in the UniFi UI are replaced instead of stopping the bouncer. A destination list created from an address in another notation, such as `2001:DB8::10`, is replaced once after the upgrade.
+- Shard merges leave 5% of the capacity free, so a few more shards can remain than before.
+- `drain` also removes the bouncer's block policies when its database was lost.
+- After a restart or an outage of the controller, a shard is created again within about 30 seconds. The wait used to grow to 30 minutes.
 
 ## From 2.4 to 2.5
 
