@@ -68,8 +68,9 @@ func (sm *ShardManager) retireEmptyPending() {
 // syncAllFamilies flushes dirty shards for every family managed by this ShardManager.
 // Takes a snapshot of shard pointers under lock to avoid data races with concurrent AddIP calls
 // that may append to the Shards slice. Returns the first error encountered, preferring a failure
-// to a write that only waits for its retry. Later shards are still attempted, except after a rate limit or once the manager has paused writes: the
-// controller is refusing requests then, and the rest stay dirty for the next tick.
+// to a write that only waits for its retry. Later shards are still attempted, except after a
+// rate limit or once the manager has paused writes: the controller is refusing requests then,
+// and the rest stay dirty for the next tick.
 func (sm *ShardManager) syncAllFamilies(ctx context.Context) error {
 	sm.retireEmptyPending()
 	sm.refreshMetrics()
