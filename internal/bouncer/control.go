@@ -29,9 +29,9 @@ const (
 	// maxControlBody bounds a control request body; a request names one
 	// address and a duration.
 	maxControlBody = 4 << 10
-	// controlBanTimeout bounds a manual ban or unban, including its write
-	// to UniFi.
-	controlBanTimeout = 2 * time.Minute
+	// ControlBanTimeout bounds a manual ban or unban, including its write
+	// to UniFi. A client that waits no longer than that misses the answer.
+	ControlBanTimeout = 2 * time.Minute
 	// controlReconcileTimeout bounds a reconcile requested through the
 	// control endpoint.
 	controlReconcileTimeout = 30 * time.Minute
@@ -138,7 +138,7 @@ func (c *control) ban(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
-	ctx, cancel := c.extendDeadline(w, r, controlBanTimeout)
+	ctx, cancel := c.extendDeadline(w, r, ControlBanTimeout)
 	defer cancel()
 	res, err := state.actions.Ban(ctx, req.IP, dur)
 	if err != nil {
@@ -158,7 +158,7 @@ func (c *control) unban(w http.ResponseWriter, r *http.Request) {
 	if !decodeControlRequest(w, r, &req) {
 		return
 	}
-	ctx, cancel := c.extendDeadline(w, r, controlBanTimeout)
+	ctx, cancel := c.extendDeadline(w, r, ControlBanTimeout)
 	defer cancel()
 	res, err := state.actions.Unban(ctx, req.IP)
 	if err != nil {

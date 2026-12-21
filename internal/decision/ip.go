@@ -113,7 +113,7 @@ var privateBlocks = func() []*net.IPNet {
 		"::1/128",   // loopback
 		"fe80::/10", // link-local
 		"fc00::/7",  // ULA (fc00::/8 and fd00::/8)
-		"100::/64",  // Teredo
+		"100::/64",  // discard-only (RFC 6666)
 	}
 	blocks := make([]*net.IPNet, 0, len(cidrs))
 	for _, cidr := range cidrs {
