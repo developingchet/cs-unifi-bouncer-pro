@@ -226,14 +226,15 @@ func sourceListID(p controller.ZonePolicy) string {
 }
 
 // ensurePolicy makes the controller hold desired: it adopts a policy with the
-// same name, repairs one whose settings drifted, and otherwise creates it.
+// same name, repairs one whose name or settings drifted, and otherwise creates
+// it.
 // existingByID is the site's current policy list and is kept up to date.
 // delay pauses before a create. It reports whether a policy was created.
 func (zm *ZoneManager) ensurePolicy(ctx context.Context, site string, desired controller.ZonePolicy,
 	existingByID map[string]controller.ZonePolicy, delay bool,
 ) (bool, error) {
 	name := desired.Name
-	id, err := zm.resolvePolicyID(site, name, existingByID)
+	id, err := zm.resolvePolicyID(site, desired, existingByID)
 	if err != nil {
 		return false, err
 	}
@@ -282,20 +283,25 @@ func (zm *ZoneManager) ensurePolicy(ctx context.Context, site string, desired co
 	return true, zm.dropStagedPolicy(ctx, site, desired, existingByID)
 }
 
-// resolvePolicyID returns the ID of the listed policy named name, preferring
-// the cached ID and adopting an uncached policy with the managed description.
-// It returns "" when no such policy is listed.
-func (zm *ZoneManager) resolvePolicyID(site, name string, existingByID map[string]controller.ZonePolicy) (string, error) {
+// resolvePolicyID returns the ID of the listed policy that is desired,
+// preferring the cached ID and adopting an uncached policy with its name and
+// the managed description. A policy renamed in the UniFi UI is still the
+// bouncer's own when it has the cached ID and its description, action and shard
+// list are unchanged; any other policy under the cached ID is left alone. It
+// returns "" when no such policy is listed.
+func (zm *ZoneManager) resolvePolicyID(site string, desired controller.ZonePolicy, existingByID map[string]controller.ZonePolicy) (string, error) {
+	name := desired.Name
+	var renamed controller.ZonePolicy
 	cached, err := getCachedPolicy(zm.store, site, name)
 	if err != nil {
 		return "", fmt.Errorf("lookup policy %s: %w", name, err)
 	}
 	if cached != nil {
 		if p, ok := existingByID[cached.UnifiID]; ok && p.ID != "" {
-			if p.Name != name {
-				return "", fmt.Errorf("cached policy %s points to different API policy %s", name, p.Name)
+			if p.Name == name {
+				return p.ID, nil
 			}
-			return p.ID, nil
+			renamed = p
 		}
 	}
 	for _, candidate := range existingByID {
@@ -310,7 +316,18 @@ func (zm *ZoneManager) resolvePolicyID(site, name string, existingByID map[strin
 		}
 		return candidate.ID, nil
 	}
-	return "", nil
+	if renamed.ID == "" {
+		return "", nil
+	}
+	if cached.Mode != "zone" || renamed.Action != "BLOCK" || renamed.Description != zm.cfg.Description ||
+		policyListID(renamed) != policyListID(desired) {
+		zm.log.Warn().Str("policy", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
+			Msg("zone policy was renamed and changed outside the bouncer; creating a new one")
+		return "", nil
+	}
+	zm.log.Warn().Str("policy", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
+		Msg("zone policy was renamed outside the bouncer; restoring its name")
+	return renamed.ID, nil
 }
 
 // repairPolicy brings current in line with desired. It reports gone when the
@@ -343,7 +360,7 @@ func (zm *ZoneManager) repairPolicy(ctx context.Context, site string, current, d
 		zm.log.Warn().Err(err).Str("policy", desired.Name).Str("site", site).Msg("controller rejected zone policy update")
 		return false, fmt.Errorf("update zone policy %s: %w", desired.Name, err)
 	}
-	return zm.confirmPolicyGone(ctx, site, current, existingByID)
+	return zm.confirmPolicyGone(ctx, site, desired.Name, current, existingByID)
 }
 
 // hasFilters reports whether p carries port or destination filters, which the
@@ -470,15 +487,17 @@ func (zm *ZoneManager) ownsBlockPolicy(p controller.ZonePolicy) bool {
 		prefix != "" && strings.HasPrefix(p.Name, prefix) && !strings.HasPrefix(p.Name, stagedPolicyPrefix)
 }
 
-// confirmPolicyGone handles a 404 on update. A restarting controller answers
-// 404 for everything, so the policy counts as deleted only when a fresh listing
-// no longer shows it. Otherwise it returns an error and the next pass retries,
-// which never creates a duplicate.
-func (zm *ZoneManager) confirmPolicyGone(ctx context.Context, site string, current controller.ZonePolicy,
+// confirmPolicyGone handles a 404 on updating current, the policy recorded as
+// name. A restarting controller answers 404 for everything, so the policy
+// counts as deleted only when a fresh listing shows neither its ID nor its
+// name. Otherwise it returns an error and the next pass retries, which never
+// creates a duplicate.
+func (zm *ZoneManager) confirmPolicyGone(ctx context.Context, site, name string, current controller.ZonePolicy,
 	existingByID map[string]controller.ZonePolicy,
 ) (bool, error) {
-	name := current.Name
-	listed, found, err := zm.lookupPolicyByName(ctx, site, name)
+	listed, found, err := zm.lookupPolicy(ctx, site, func(p controller.ZonePolicy) bool {
+		return p.ID == current.ID || p.Name == name
+	})
 	if err != nil {
 		return false, fmt.Errorf("zone policy %s returned 404 and could not be re-listed (controller restarting?): %w", name, err)
 	}
@@ -577,11 +596,12 @@ func (zm *ZoneManager) EnsurePoliciesForShard(ctx context.Context, site, groupID
 }
 
 // needsUpdateZonePolicy reports whether current differs from desired in any
-// setting the bouncer manages: enabled state, action, zones, IP version,
+// setting the bouncer manages: name, enabled state, action, zones, IP version,
 // description, connection states, logging, the source list, and the port and
 // destination-IP filter lists.
 func needsUpdateZonePolicy(current, desired controller.ZonePolicy) bool {
-	return current.Enabled != desired.Enabled ||
+	return current.Name != desired.Name ||
+		current.Enabled != desired.Enabled ||
 		current.Action != desired.Action ||
 		current.SrcZone != desired.SrcZone ||
 		current.DstZone != desired.DstZone ||
@@ -612,16 +632,21 @@ func sameConnectionStates(a, b []string) bool {
 	return true
 }
 
-// lookupPolicyByName finds a zone policy by name. It is used for conflict
-// recovery and to confirm a 404 before recreating a policy, so it lists the
-// controller afresh rather than reading the pass's listing.
+// lookupPolicyByName finds a zone policy by name for conflict recovery.
 func (zm *ZoneManager) lookupPolicyByName(ctx context.Context, site, name string) (controller.ZonePolicy, bool, error) {
+	return zm.lookupPolicy(ctx, site, func(p controller.ZonePolicy) bool { return p.Name == name })
+}
+
+// lookupPolicy finds the first zone policy that match accepts. It is used for
+// conflict recovery and to confirm a 404 before recreating a policy, so it
+// lists the controller afresh rather than reading the pass's listing.
+func (zm *ZoneManager) lookupPolicy(ctx context.Context, site string, match func(controller.ZonePolicy) bool) (controller.ZonePolicy, bool, error) {
 	policies, err := zm.ctrl.ListZonePolicies(controller.FreshListing(ctx), site)
 	if err != nil {
 		return controller.ZonePolicy{}, false, fmt.Errorf("list zone policies: %w", err)
 	}
 	for _, p := range policies {
-		if p.Name == name {
+		if match(p) {
 			return p, true, nil
 		}
 	}

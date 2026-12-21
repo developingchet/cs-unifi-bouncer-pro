@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -116,7 +117,8 @@ func (lm *LegacyManager) EnsureRules(ctx context.Context, site string, v4Shards,
 		if len(r.SrcFirewallGroupIDs) == 0 {
 			continue // every bouncer rule has exactly one source group
 		}
-		if expectedRuleNames[r.Name] {
+		// The snapshot holds the old name of a rule renamed back above.
+		if expectedRuleNames[r.Name] || expectedRuleNames[existingByID[r.ID].Name] {
 			continue
 		}
 		if delErr := lm.ctrl.DeleteFirewallRule(ctx, site, r.ID); delErr != nil {
@@ -227,45 +229,19 @@ func (lm *LegacyManager) desiredRule(site, family, ruleset string, indexStart, s
 }
 
 // ensureRule makes the controller hold desired: it adopts a rule with the same
-// name, repairs one whose settings or source group drifted, and otherwise
+// name, repairs one whose name, settings or source group drifted, and otherwise
 // creates it. existingByID is the site's current rule list and is kept up to
 // date. delay pauses before a create. It reports whether a rule was created.
 func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired controller.FirewallRule,
 	existingByID map[string]controller.FirewallRule, delay bool,
 ) (bool, error) {
 	name := desired.Name
-	existing, err := getCachedPolicy(lm.store, site, name)
+	id, err := lm.resolveRuleID(site, desired, existingByID)
 	if err != nil {
-		return false, fmt.Errorf("lookup policy %s: %w", name, err)
+		return false, err
 	}
-	id := ""
-	if existing != nil && existingByID[existing.UnifiID].ID != "" {
-		id = existing.UnifiID
-	}
-	if id == "" {
-		for _, candidate := range existingByID {
-			if candidate.Name != name {
-				continue
-			}
-			// The classic API does not store descriptions, so an empty one is
-			// the bouncer's own rule; only a different description is foreign.
-			if candidate.Description != "" && candidate.Description != lm.cfg.Description {
-				return false, fmt.Errorf("rule %s exists with a different description", name)
-			}
-			id = candidate.ID
-			if err := setCachedPolicy(lm.store, site, name, storage.PolicyRecord{UnifiID: id, Site: site, Mode: "legacy"}); err != nil {
-				return false, fmt.Errorf("cache existing rule %s: %w", name, err)
-			}
-			break
-		}
-	}
-
 	if id != "" {
-		current := existingByID[id]
-		if current.Name != name {
-			return false, fmt.Errorf("cached rule %s points to different API rule %s", name, current.Name)
-		}
-		return false, lm.repairRule(ctx, site, current, desired, existingByID)
+		return false, lm.repairRule(ctx, site, existingByID[id], desired, existingByID)
 	}
 
 	if delay && lm.cfg.APIWriteDelay > 0 {
@@ -300,15 +276,69 @@ func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired co
 	return true, nil
 }
 
-// repairRule updates current to desired's settings when any of them drifted.
+// resolveRuleID returns the ID of the listed rule that is desired, preferring
+// the cached ID and adopting an uncached rule with its name. A rule renamed in
+// the UniFi UI is still the bouncer's own when it has the cached ID, a block
+// action, the shard's group as its only source, and the managed or no
+// description; any other rule under the cached ID is left alone. It returns ""
+// when no such rule is listed.
+func (lm *LegacyManager) resolveRuleID(site string, desired controller.FirewallRule,
+	existingByID map[string]controller.FirewallRule,
+) (string, error) {
+	name := desired.Name
+	cached, err := getCachedPolicy(lm.store, site, name)
+	if err != nil {
+		return "", fmt.Errorf("lookup policy %s: %w", name, err)
+	}
+	var renamed controller.FirewallRule
+	if cached != nil {
+		if r, ok := existingByID[cached.UnifiID]; ok && r.ID != "" {
+			if r.Name == name {
+				return r.ID, nil
+			}
+			renamed = r
+		}
+	}
+	for _, candidate := range existingByID {
+		if candidate.Name != name {
+			continue
+		}
+		// The classic API does not store descriptions, so an empty one is
+		// the bouncer's own rule; only a different description is foreign.
+		if candidate.Description != "" && candidate.Description != lm.cfg.Description {
+			return "", fmt.Errorf("rule %s exists with a different description", name)
+		}
+		if err := setCachedPolicy(lm.store, site, name, storage.PolicyRecord{UnifiID: candidate.ID, Site: site, Mode: "legacy"}); err != nil {
+			return "", fmt.Errorf("cache existing rule %s: %w", name, err)
+		}
+		return candidate.ID, nil
+	}
+	if renamed.ID == "" {
+		return "", nil
+	}
+	if cached.Mode != "legacy" || (renamed.Action != "drop" && renamed.Action != "reject") ||
+		(renamed.Description != "" && renamed.Description != lm.cfg.Description) ||
+		!slices.Equal(renamed.SrcFirewallGroupIDs, desired.SrcFirewallGroupIDs) {
+		lm.log.Warn().Str("rule", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
+			Msg("legacy rule was renamed and changed outside the bouncer; creating a new one")
+		return "", nil
+	}
+	lm.log.Warn().Str("rule", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
+		Msg("legacy rule was renamed outside the bouncer; restoring its name")
+	return renamed.ID, nil
+}
+
+// repairRule updates current to desired's name and settings when any of them
+// drifted.
 func (lm *LegacyManager) repairRule(ctx context.Context, site string, current, desired controller.FirewallRule,
 	existingByID map[string]controller.FirewallRule,
 ) error {
 	existingByID[current.ID] = current
-	if !legacyRuleNeedsUpdate(current, desired.SrcFirewallGroupIDs[0], desired.RuleIndex, desired.Ruleset, lm.cfg) {
+	if current.Name == desired.Name && !legacyRuleNeedsUpdate(current, desired.SrcFirewallGroupIDs[0], desired.RuleIndex, desired.Ruleset, lm.cfg) {
 		return nil
 	}
 	updated := current
+	updated.Name = desired.Name
 	updated.Enabled = desired.Enabled
 	updated.RuleIndex = desired.RuleIndex
 	updated.Action = desired.Action
