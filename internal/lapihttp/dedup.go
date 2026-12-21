@@ -13,7 +13,7 @@ const decisionStreamPath = "/v1/decisions/stream"
 // decision stream reports only the longest decision per scope, type and
 // value, so a shorter one on the same address is never announced, and the end
 // of either can go unreported while the other is active. A LAPI older than
-// 1.5 does not know the parameter and ignores it.
+// 1.4.2 ignores the parameter.
 func SetAllDecisions(query url.Values) {
 	query.Set("dedup", "false")
 }

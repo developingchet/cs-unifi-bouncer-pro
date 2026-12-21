@@ -120,7 +120,7 @@ docker compose run --rm --no-deps cs-unifi-bouncer-pro validate
 **Symptom:** The bouncer keeps running, `/readyz` stays at `starting`, and the log repeats every 10 seconds:
 
 ```json
-{"level":"error","component":"crowdsec-client","msg":"failed to connect to LAPI, retrying in 10s: ... connect: connection refused"}
+{"level":"error","error":"... connect: connection refused","msg":"failed to connect to LAPI, retrying in 10s"}
 ```
 
 **Cause:** `CROWDSEC_LAPI_URL` is unreachable from inside the container.
@@ -370,7 +370,9 @@ A resync that logs `CrowdSec lists no active decision; bans are kept until the
 next resync confirms it` read an empty list although CrowdSec bans are stored.
 If the LAPI lost its database or was replaced, restore it before the next
 resync, which otherwise lifts those bans. If CrowdSec really has no decisions
-left, nothing needs doing.
+left, nothing needs doing. There is no such warning when a recreated LAPI
+already holds a decision: its list is not empty, so the first resync lifts
+every other CrowdSec ban.
 
 ---
 
@@ -527,7 +529,7 @@ Failures are logged as `initial Cloudflare whitelist sync FAILED ...` at startup
 | `resolve source zone "..."` or `resolve destination zone "..."` | Zone name in `CLOUDFLARE_ZONE_PAIRS` is wrong | Check the zone names in the UniFi console; zone names are case-sensitive |
 | `fetch Cloudflare IPv4: ...` or `fetch Cloudflare IPv6: ...` | Cannot reach the Cloudflare IP list URL | Check outbound internet access from the container; verify `CLOUDFLARE_IPV4_URL` / `CLOUDFLARE_IPV6_URL` |
 
-A site on the classic firewall has no zones to allow traffic between and is skipped, with a debug line.
+A site on the classic firewall has no zones to allow traffic between and is skipped, with a debug line. If that leaves no site at all, the log warns `CLOUDFLARE_WHITELIST_ENABLED has no effect: ALLOW policies need the zone-based firewall`.
 
 A `crowdsec-whitelist-cloudflare-*` policy without a description comes from an early release and is not touched: only policies with the description the bouncer sets count as its own. If one is left over, delete it in the UniFi console. Until then the lists it references cannot be deleted either.
 

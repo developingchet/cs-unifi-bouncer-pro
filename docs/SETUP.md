@@ -219,7 +219,7 @@ The standalone Network Application ends at 10.6. UniFi Network 11 is self-hosted
 The bouncer must reach **both** your CrowdSec LAPI and your UniFi controller from inside the container.
 
 **For `CROWDSEC_LAPI_URL`**, common values are:
-- `http://crowdsec:8080` — if CrowdSec and the bouncer share a user-defined Docker network. Services of one Compose file do; for separate Compose projects, attach both to the same external network. Container names do not resolve on Docker's default bridge
+- `http://crowdsec:8080`: if CrowdSec and the bouncer share a user-defined Docker network. Services of one Compose file do; for separate Compose projects, attach both to the same external network. Container names do not resolve on Docker's default bridge
 - `http://192.168.1.100:8080` — if CrowdSec is on the Docker host, use the host IP
 - `http://host.docker.internal:8080` — Docker Desktop trick to reach the host from inside a container
 

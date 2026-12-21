@@ -166,7 +166,7 @@ Ban and unban decisions are processed synchronously, one CrowdSec decision batch
 2. **Delete** — the decision's claim is removed. Only when no active claim remains is the address removed from its shard and the bbolt record deleted.
 3. **Dry run** — the handler logs the intended change and persists nothing.
 
-The stream is requested with `dedup=false`. By default the LAPI sends only the longest decision per address, scope and type, which hides the others: one that passes the filters behind one that does not, and one still active when the longest is deleted. `internal/lapihttp.StreamAllDecisions` adds the parameter to the stream requests of the CrowdSec client library, which has no setting for it. LAPI releases before 1.5 ignore it; there the resync, whose list is never deduplicated, claims the hidden decisions.
+The stream is requested with `dedup=false`. By default the LAPI sends only the longest decision per address, scope and type, which hides the others: one that passes the filters behind one that does not, and one still active when the longest is deleted. `internal/lapihttp.StreamAllDecisions` adds the parameter to the stream requests of the CrowdSec client library, which has no setting for it. LAPI releases before 1.4.2 ignore it; there the resync, whose list is never deduplicated, claims the hidden decisions.
 
 Re-delivered decisions update the same claim after a reconnect, while distinct decisions and feeds independently keep the ban alive. After all decisions in a batch are handled, `SyncDirty` writes the dirty shards to the controller (see [Shards and Syncing](#shards-and-syncing)).
 
@@ -405,7 +405,7 @@ Every `CROWDSEC_RESYNC_INTERVAL` (default 1 hour) the bouncer re-reads all activ
 
 Deletions can be missed because the LAPI works out which decisions ended from the bouncer's last pull time, and a `GET /v1/decisions` moves that time when it is over a minute old. The resync's own request does, so it has to look for ended decisions itself. The readiness check and `diagnose` use `HEAD`, which leaves the time alone.
 
-A claim is released only when the decision list was read in full and does not contain its decision ID on that address. Feed, manual and other claims are never touched, and claims are read before the list is requested, so a decision that arrives in between is safe. A list with an entry that has no ID or value releases nothing. An empty list releases nothing the first time and is trusted when the next resync is empty too, since a LAPI that has just lost its database looks the same as one without decisions. New claims are added before old ones are released, so an address whose decision was replaced stays banned.
+A claim is released only when the decision list was read in full and does not contain its decision ID on that address. Feed, manual and other claims are never touched, and claims are read before the list is requested, so a decision that arrives in between is safe. A list with an entry that has no ID or value releases nothing. An empty list releases nothing the first time and is trusted when the next resync is empty too, since a LAPI that has just lost its database looks the same as one without decisions. Only an empty list read while claims were held counts as the first. A lost database that holds a new decision already gives a list that is not empty, and is trusted. New claims are added before old ones are released, so an address whose decision was replaced stays banned.
 
 The list is decoded one decision at a time as it streams in, and a response over 64 MiB, with more than 500,000 decisions, or with data after the list fails that resync without applying any of it.
 
@@ -421,7 +421,7 @@ Claim expiries are set when a decision is received: a decision with no duration,
 
 ### Duration overrides
 
-An override makes the ban and its decision end at different times. When the ban outlasts the decision, the decision's own end is stored beside the claim (`BanEntry.DecisionEnds`). The LAPI reports a decision that ran out and one that was deleted in the same way, so a deletion releases such a claim only if the decision ended more than a minute before the stored end; otherwise the claim stays until the override ends. The end of a deleted decision is taken from the negative duration the LAPI reports with it. The minute allows for rounding and slow responses.
+An override makes the ban and its decision end at different times. When the ban outlasts the decision, the decision's own end is stored beside the claim (`BanEntry.DecisionEnds`). The LAPI reports a decision that ran out and one that was deleted in the same way, so a deletion releases such a claim only if the decision ended more than a minute before the stored end; otherwise the claim stays until the override ends. The end of a deleted decision is taken from the negative duration the LAPI reports with it. Both ends are worked out from the time the LAPI answered, not from when the block is applied, which can be minutes later behind a slow controller; `pollStream` therefore passes that time along with each block. The minute allows for rounding and for a list that takes a while to arrive.
 
 When the ban ends first, the decision is still active and has no claim, which is also how a decision the stream skipped looks. The bouncer keeps such decisions in memory so that the resync does not ban them again. After a restart the first stream response applies every active decision anew.
 
@@ -547,7 +547,7 @@ This is distinct from the Prometheus metrics, which are cumulative for process d
 These HTTP endpoints run on `HEALTH_ADDR` (default `:8081`):
 
 - `GET /healthz` — liveness probe; returns 200 while the process is running
-- `GET /readyz` — readiness probe; returns 503 `starting` until the first complete CrowdSec batch and 503 `controller writes pending` after a failed stream flush. Once synced it pings the UniFi controller (and sends the LAPI a `HEAD /v1/decisions` when `HEALTH_CHECK_LAPI=true`) and returns 200 only if they answer. The result, pass or fail, is cached for 5 seconds and concurrent requests share one check, so polling `/readyz` cannot multiply load on the controller or its login rate limit
+- `GET /readyz`: readiness probe; returns 503 `starting` until the first complete CrowdSec batch and 503 `controller writes pending` after a failed stream flush. Once synced it pings the UniFi controller (and sends the LAPI a `HEAD /v1/decisions` when `HEALTH_CHECK_LAPI=true`) and returns 200 only if they answer. The result, pass or fail, is cached for 5 seconds and concurrent requests share one check, so polling `/readyz` cannot multiply load on the controller or its login rate limit
 - `GET /status/query` returns counts and freshness or, with `ip` and optional `limit`, an address explanation with exact history. It uses the same local token as snapshots.
 - `GET /status/db` — a consistent copy of the ban database for the `status` command, which cannot open the file while the daemon holds its lock. It answers only requests from the same host that carry the token the daemon writes to `status.token` in `DATA_DIR`, and serves one copy at a time.
 - `GET /status/sync` — the firewall sync state as JSON, the same values the `dirty_shards`, `unsynced_ips`, `circuit_breaker_open` and `last_sync_timestamp_seconds` metrics hold: `startup_synced`, `dirty_shards`, `unsynced_ips` with `unsynced_by_site` (site, family, count), `circuit_breaker_open`, `last_sync` (RFC 3339, or `null` before the first complete sync) and `last_sync_age_seconds`. `status sync` prints it. The JSON response also includes `freshness` checkpoints.
@@ -559,7 +559,7 @@ The Docker `HEALTHCHECK` (through the `healthcheck` subcommand) and the Kubernet
 
 ### Structured logging
 
-All log output is written to stderr through a `RedactWriter` that applies regexp substitutions first. Passwords, API keys, and Bearer tokens are replaced with `[REDACTED]`. The log format (`json` or `text`) and level are configurable. Messages from the go-cs-bouncer stream client, which logs through logrus, are forwarded with `"component":"crowdsec-client"`.
+All log output is written to stderr through a `RedactWriter` that applies regexp substitutions first. Passwords, API keys, and Bearer tokens are replaced with `[REDACTED]`. The log format (`json` or `text`) and level are configurable. Messages from the CrowdSec client library, which logs through logrus, are forwarded with `"component":"crowdsec-client"`.
 
 ---
 
