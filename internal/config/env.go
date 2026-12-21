@@ -57,12 +57,13 @@ func unquoteValues(k *koanf.Koanf) error {
 	return nil
 }
 
-// blankDurationsToDefaults gives each duration setting set to an empty value,
-// such as SYNC_INTERVAL= in an env file, its default. An empty duration
-// cannot be decoded, and a blank setting reads as unset elsewhere too: the
-// FIREWALL_BATCH_WINDOW alias applies when SYNC_INTERVAL is blank.
-func blankDurationsToDefaults(k *koanf.Koanf, defs map[string]interface{}) error {
-	for _, key := range durationKeys() {
+// blankToDefaults gives each setting in blankDefaultKeys that is set to an
+// empty value, such as SYNC_INTERVAL= in an env file, its default. An empty
+// duration cannot be decoded, an empty boolean decodes to false, which would
+// turn UNIFI_VERIFY_TLS off, and a blank setting reads as unset elsewhere too:
+// the FIREWALL_BATCH_WINDOW alias applies when SYNC_INTERVAL is blank.
+func blankToDefaults(k *koanf.Koanf, defs map[string]interface{}) error {
+	for _, key := range blankDefaultKeys() {
 		if !k.Exists(key) || strings.TrimSpace(k.String(key)) != "" {
 			continue
 		}
@@ -78,14 +79,18 @@ func blankDurationsToDefaults(k *koanf.Koanf, defs map[string]interface{}) error
 	return nil
 }
 
-// durationKeys returns the koanf keys of the Config fields that hold a duration.
-func durationKeys() []string {
+// blankDefaultKeys returns the koanf keys of the settings that take their
+// default when blank: every duration and boolean, and the others whose empty
+// value would be accepted with a meaning nobody asks for. An empty
+// METRICS_ADDR listens on port 80, an empty DATA_DIR is the working directory,
+// and an empty DECISION_BURST_SIZE is a burst of 0.
+func blankDefaultKeys() []string {
 	durationType := reflect.TypeOf(time.Duration(0))
 	t := reflect.TypeOf(Config{})
-	var keys []string
+	keys := []string{"metrics_addr", "data_dir", "decision_burst_size"}
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if f.Type != durationType {
+		if f.Type != durationType && f.Type.Kind() != reflect.Bool {
 			continue
 		}
 		if key, _, _ := strings.Cut(f.Tag.Get("koanf"), ","); key != "" && key != "-" {

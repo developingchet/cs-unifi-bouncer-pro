@@ -29,6 +29,10 @@ import (
 // It is longer than the daemon's own limit, so the daemon's answer arrives.
 const daemonReconcileTimeout = 31 * time.Minute
 
+// banCommandTimeout bounds a manual ban or unban. It is longer than the
+// daemon's own limit, so the daemon's answer arrives.
+const banCommandTimeout = bouncer.ControlBanTimeout + 30*time.Second
+
 // reconcileCmd runs a one-shot full reconcile, through the running bouncer
 // when there is one.
 func reconcileCmd() *cobra.Command {
@@ -251,7 +255,7 @@ func runManualBan(value string, dur time.Duration) error {
 	}
 	log := buildLogger(cfg)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), banCommandTimeout)
 	defer cancel()
 
 	if daemonRunning(cfg.DataDir) {
@@ -323,7 +327,7 @@ func runManualUnban(value string) error {
 	}
 	log := buildLogger(cfg)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), banCommandTimeout)
 	defer cancel()
 
 	if daemonRunning(cfg.DataDir) {

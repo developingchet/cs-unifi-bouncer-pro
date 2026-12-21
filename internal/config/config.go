@@ -190,7 +190,7 @@ func Load() (*Config, error) {
 	if err := unquoteValues(k); err != nil {
 		return nil, err
 	}
-	if err := blankDurationsToDefaults(k, defs); err != nil {
+	if err := blankToDefaults(k, defs); err != nil {
 		return nil, err
 	}
 

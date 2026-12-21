@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -56,6 +57,45 @@ func TestFireLimited_OneDeliveryPerSubjectPerInterval(t *testing.T) {
 	if last["suppressed"] != float64(4) || last["attempt"] != float64(5) {
 		t.Errorf("delivery after the interval detail = %v, want attempt 5 and suppressed 4", last)
 	}
+}
+
+// An event that never arrived does not hold back the next one about its
+// subject, which counts it.
+func TestFireLimited_LostEventDoesNotSilenceSubject(t *testing.T) {
+	rec := &recorder{status: http.StatusBadGateway}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	t.Run("delivery failed", func(t *testing.T) {
+		n, clock := newLimitedNotifier(t, srv.URL, nil)
+		fire := func() { fireAndStop(t, n, func() { n.FireLimited(EventShardCreateFailed, "s", nil) }) }
+		fire()
+		rec.mu.Lock()
+		rec.status = http.StatusOK
+		rec.mu.Unlock()
+		clock.t = clock.t.Add(time.Minute)
+		fire()
+		fire()
+		got := rec.events(t)
+		if len(got) != 2 {
+			t.Fatalf("endpoint saw %d events, want the failed one and one more", len(got))
+		}
+		if detail, _ := got[1].Detail.(map[string]any); detail["suppressed"] != float64(1) {
+			t.Errorf("detail = %v, want suppressed 1 for the lost event", got[1].Detail)
+		}
+	})
+	t.Run("queue full", func(t *testing.T) {
+		n, _ := newLimitedNotifier(t, srv.URL, nil)
+		for range queueSize {
+			n.Fire(EventCircuitBreakerOpen, nil)
+		}
+		n.FireLimited(EventShardCreateFailed, "s", nil)
+		<-n.queue
+		n.FireLimited(EventShardCreateFailed, "s", nil)
+		if len(n.queue) != queueSize {
+			t.Error("the event after a dropped one was held back")
+		}
+	})
 }
 
 func TestFireLimited_DoesNotModifyDetail(t *testing.T) {

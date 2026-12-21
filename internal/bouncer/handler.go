@@ -27,11 +27,17 @@ type SyncJob struct {
 	IPv6             bool
 	ExpiresAt        time.Time
 	DurationOverride bool
-	Source           string
-	Origin           string
-	RemediationType  string
-	Scenario         string
-	ReceivedAt       time.Time
+	// DecisionEnd is when the decision itself ends, set for a ban with a
+	// DurationOverride.
+	DecisionEnd time.Time
+	// EndedAt is when CrowdSec ended the decision of a deletion (see
+	// banstate.ReleaseRequest).
+	EndedAt         time.Time
+	Source          string
+	Origin          string
+	RemediationType string
+	Scenario        string
+	ReceivedAt      time.Time
 }
 
 // JobHandler applies jobs in order and returns one error per job, nil when
@@ -130,7 +136,11 @@ func (a *jobApplier) applyBans(ctx context.Context, jobs []SyncJob, errs []error
 			errs[i] = errNoSource
 			continue
 		}
-		claims = append(claims, banstate.Claim{IP: job.IP, IPv6: job.IPv6, Source: job.Source, Expiry: a.banExpiry(job)})
+		claim := banstate.Claim{IP: job.IP, IPv6: job.IPv6, Source: job.Source, Expiry: a.banExpiry(job)}
+		if claim.Expiry.After(job.DecisionEnd) {
+			claim.DecisionEnd = job.DecisionEnd
+		}
+		claims = append(claims, claim)
 		index = append(index, i)
 	}
 	results, err := a.claims.ClaimBatch(ctx, claims)
@@ -182,7 +192,7 @@ func (a *jobApplier) applyDeletes(ctx context.Context, jobs []SyncJob, errs []er
 			errs[i] = errNoSource
 			continue
 		}
-		requests = append(requests, banstate.ReleaseRequest{IP: job.IP, Source: job.Source})
+		requests = append(requests, banstate.ReleaseRequest{IP: job.IP, Source: job.Source, EndedAt: job.EndedAt})
 		indices = append(indices, i)
 	}
 	removed, err := a.claims.ReleaseBatch(ctx, requests, false)

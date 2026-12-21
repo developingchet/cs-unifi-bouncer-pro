@@ -56,6 +56,19 @@ type Event struct {
 	Detail    any       `json:"detail,omitempty"`
 }
 
+// queuedEvent is an event waiting for delivery. onLost, when set, is called if
+// the event is dropped or its delivery fails.
+type queuedEvent struct {
+	Event
+	onLost func()
+}
+
+func (e queuedEvent) lost() {
+	if e.onLost != nil {
+		e.onLost()
+	}
+}
+
 // Notifier sends webhook notifications for configured events.
 // It is a no-op when the URL is empty or the event is not in the allowed set.
 // Fire only enqueues; Run performs delivery so callers (circuit breaker
@@ -64,7 +77,7 @@ type Notifier struct {
 	url     string
 	display string              // host only: webhook paths often embed tokens
 	events  map[string]struct{} // allowed event names; nil = all
-	queue   chan Event
+	queue   chan queuedEvent
 	client  *http.Client
 	log     zerolog.Logger
 	repeats *repeatLimiter
@@ -84,7 +97,7 @@ func New(rawURL string, events []string, log zerolog.Logger) *Notifier {
 		url:     rawURL,
 		display: logger.SafeHost(rawURL),
 		events:  allowed,
-		queue:   make(chan Event, queueSize),
+		queue:   make(chan queuedEvent, queueSize),
 		client: &http.Client{
 			Timeout: requestTimeout,
 			// A redirect would re-send the event payload to a host the
@@ -113,7 +126,7 @@ func (n *Notifier) Fire(event string, detail any) {
 	if !n.wants(event) {
 		return
 	}
-	n.enqueue(event, detail)
+	n.enqueue(event, detail, nil)
 }
 
 // wants reports whether event is delivered at all. A nil Notifier delivers
@@ -130,12 +143,13 @@ func (n *Notifier) wants(event string) bool {
 	return true
 }
 
-func (n *Notifier) enqueue(event string, detail any) {
-	ev := Event{Event: event, Timestamp: time.Now().UTC(), Detail: detail}
+func (n *Notifier) enqueue(event string, detail any, onLost func()) {
+	ev := queuedEvent{Event{Event: event, Timestamp: time.Now().UTC(), Detail: detail}, onLost}
 	select {
 	case n.queue <- ev:
 	default:
 		n.log.Warn().Str("event", event).Str("host", n.display).Msg("webhook: queue full, event dropped")
+		ev.lost()
 	}
 }
 
@@ -171,24 +185,32 @@ func (n *Notifier) drain() {
 	}
 }
 
-// deliver posts one event. Errors are logged and never returned.
-func (n *Notifier) deliver(ctx context.Context, ev Event) {
+// deliver posts one event and tells it when that failed. Errors are logged
+// and never returned.
+func (n *Notifier) deliver(ctx context.Context, ev queuedEvent) {
+	if !n.post(ctx, ev.Event) {
+		ev.lost()
+	}
+}
+
+// post reports whether the endpoint accepted ev.
+func (n *Notifier) post(ctx context.Context, ev Event) bool {
 	data, err := json.Marshal(ev)
 	if err != nil {
 		n.log.Warn().Err(err).Str("event", ev.Event).Msg("webhook: failed to marshal payload")
-		return
+		return false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, bytes.NewReader(data))
 	if err != nil {
 		n.log.Warn().Err(logger.SafeURLError(err, n.display)).Str("event", ev.Event).Msg("webhook: failed to create request")
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := n.client.Do(req)
 	if err != nil {
 		n.log.Warn().Err(logger.SafeURLError(err, n.display)).Str("event", ev.Event).Msg("webhook: delivery failed")
-		return
+		return false
 	}
 	defer resp.Body.Close()
 	switch {
@@ -196,9 +218,12 @@ func (n *Notifier) deliver(ctx context.Context, ev Event) {
 		n.log.Warn().Str("event", ev.Event).Str("host", n.display).
 			Str("status", fmt.Sprintf("%d", resp.StatusCode)).
 			Msg("webhook: redirect not followed; set WEBHOOK_URL to the final endpoint")
+		return false
 	case resp.StatusCode >= 400:
 		n.log.Warn().Str("event", ev.Event).Str("host", n.display).
 			Str("status", fmt.Sprintf("%d", resp.StatusCode)).
 			Msg("webhook: server returned error status")
+		return false
 	}
+	return true
 }

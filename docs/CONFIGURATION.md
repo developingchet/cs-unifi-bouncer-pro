@@ -2,6 +2,10 @@
 
 All configuration is provided through environment variables (or `_FILE` variants for secrets and zone pairs). Copy `.env.example` from the repository to `.env` and edit as needed. Values wrapped in one pair of matching single or double quotes are unquoted, because Docker's `--env-file` passes quotes through. This applies to every setting, including the contents of `_FILE` files; a list such as `CROWDSEC_ORIGINS="crowdsec,lists"` is unquoted as a whole before it is split, and each element is unquoted again (`'crowdsec','lists'`).
 
+Write comments on lines of their own. Docker Compose strips a `# ...` behind a value, but `docker run --env-file` and systemd keep it as part of the value.
+
+A boolean or duration set to an empty value (`UNIFI_VERIFY_TLS=`) uses its default, as if it were not set. So do `METRICS_ADDR`, `DATA_DIR` and `DECISION_BURST_SIZE`.
+
 `UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD` and `CROWDSEC_LAPI_KEY` support Docker secrets and Kubernetes secrets via the `_FILE` suffix: set the variable to the path of a file containing the secret, and the application reads and trims its contents at startup.
 
 ```bash
@@ -117,7 +121,7 @@ UNIFI_SITES=default,homelab,iot
 | `SHARD_LIMIT` | `10000` | No | Maximum IPs per shard in both modes: Traffic Matching Lists in zone mode and firewall groups in legacy mode, 1 to 10000. When a shard is full, a new shard (group plus its rule or zone policies) is created automatically; no IPs are dropped. Lowering the limit takes effect on restart: members beyond it move from existing shards into new ones. UniFi integration v1 supports up to 10,000 items per TML. |
 | `SHARD_LIMIT_V4` | — | No | Maximum IPs per IPv4 shard, 1 to 10000. `0` or unset uses `SHARD_LIMIT`; a value above `SHARD_LIMIT` is capped at it. |
 | `SHARD_LIMIT_V6` | — | No | Maximum IPs per IPv6 shard, 1 to 10000. `0` or unset uses `SHARD_LIMIT`; a value above `SHARD_LIMIT` is capped at it. |
-| `SHARD_MERGE_THRESHOLD` | `0` | No | IPs at or below this count make a shard eligible for consolidation into another shard. `0` = auto (50% of `SHARD_LIMIT`). `-1` disables rebalancing. |
+| `SHARD_MERGE_THRESHOLD` | `0` | No | IPs at or below this count make a shard eligible for consolidation into another shard. `0` = auto (50% of `SHARD_LIMIT`). `-1` disables rebalancing. A merge fills the other shards to at most 95% of their capacity. |
 | `CIRCUIT_BREAKER_THRESHOLD` | `5` | No | Consecutive controller failures before the circuit breaker opens and suspends syncs. A failed shard write counts unless the controller answered 400 or 429; a failed reconcile read or policy or rule check counts when it suggests the controller is unreachable or failing (a transport error, a timeout, a 5xx or a 401), not when it answers 400, 404, 409 or 429. Must be at least 1. |
 | `CIRCUIT_BREAKER_RESET_INTERVAL` | `60s` | No | How long the open breaker waits before allowing a probe request (half-open). Must be greater than 0. |
 
@@ -397,8 +401,8 @@ Zone names in `CLOUDFLARE_ZONE_PAIRS` are resolved independently of `ZONE_PAIRS`
 | `CROWDSEC_LAPI_CA_CERT` | — | No | CA bundle for a private LAPI certificate. Validation fails when the file cannot be read or holds no PEM certificate. |
 | `CROWDSEC_LAPI_ALLOW_HTTP` | `false` | No | Required for non-loopback HTTP; use only on a trusted local network |
 | `CROWDSEC_ORIGINS` | — | No | Comma-separated allowed decision origins. Empty = all origins accepted. Example: `crowdsec,lists` |
-| `CROWDSEC_POLL_INTERVAL` | `30s` | No | How often to poll the LAPI stream for new decisions |
-| `CROWDSEC_RESYNC_INTERVAL` | `1h` | No | How often every active decision is re-read from the LAPI (`GET /v1/decisions`) to apply bans the stream skipped. The LAPI stream can miss a decision created in the same second as a poll until the bouncer restarts; this recovers it. Only bans are recovered: a missed deletion still ends when the ban expires. `0` disables; otherwise minimum `5m`. Not run in `DRY_RUN`. |
+| `CROWDSEC_POLL_INTERVAL` | `30s` | No | How often to poll the LAPI stream for new decisions. The bouncer asks for every decision on an address, not only the longest one, so an address stays banned while any accepted decision on it is active. A CrowdSec LAPI before 1.4.2 always sends only the longest one per address; with it the resync below finds the others. |
+| `CROWDSEC_RESYNC_INTERVAL` | `1h` | No | How often every active decision is re-read from the LAPI (`GET /v1/decisions`) to apply bans the stream skipped and lift bans whose decision is gone. The LAPI stream can miss a decision created in the same second as a poll until the bouncer restarts, and a deletion when something else reads the decisions with the bouncer's key between two polls; this recovers both. Nothing is lifted when the list cannot be read in full, and an empty list is acted on only when the next resync finds it empty too. `0` disables; otherwise minimum `5m`. Not run in `DRY_RUN`. |
 | `LAPI_METRICS_PUSH_INTERVAL` | `30m` | No | Interval for pushing metrics to LAPI `/v1/usage-metrics`; `0` disables; minimum enforced value is `10m`; negative values are rejected |
 
 ---
@@ -413,7 +417,16 @@ Decisions from CrowdSec pass through an 8-stage filter pipeline before being enq
 | `BLOCK_SCENARIO_EXCLUDE` | — | Comma-separated scenario substrings to skip. Example: `impossible-travel,test` |
 | `BLOCK_WHITELIST` | — | Comma-separated IP addresses or CIDR ranges that are never blocked. Add your public WAN IP here; private and CGNAT ranges are skipped automatically. Adding an address takes effect for existing bans on restart (see below). |
 | `BLOCK_MIN_DURATION` | — | Ignore ban decisions shorter than this duration. Example: `1h`. Negative values are rejected. Useful to filter out short test decisions. The decision's own duration is checked, before any `BLOCK_SCENARIO_DURATION_MAP` override, so a mapped duration below this minimum still applies. |
-| `BLOCK_SCENARIO_DURATION_MAP` | — | Per-scenario ban duration overrides. Comma- or semicolon-separated `key=duration` pairs where the longest matching key wins (equal-length keys resolve alphabetically). A configured override may exceed `BAN_TTL`. Example: `ssh-bf=168h;http-probing=24h`. A malformed entry or non-positive duration stops startup. |
+| `BLOCK_SCENARIO_DURATION_MAP` | (empty) | Per-scenario ban duration overrides. Comma- or semicolon-separated `key=duration` pairs where the longest matching key wins (equal-length keys resolve alphabetically). A configured override may exceed `BAN_TTL`. Example: `ssh-bf=168h;http-probing=24h`. A malformed entry or non-positive duration stops startup. See [Duration overrides](#duration-overrides). |
+
+### Duration overrides
+
+A `BLOCK_SCENARIO_DURATION_MAP` entry sets how long the ban lasts, counted from when the bouncer receives the decision, whether that is longer or shorter than the decision itself.
+
+- **Longer than the decision**: the ban stays when the decision runs out in CrowdSec. Deleting the decision before its end (`cscli decisions delete`) still lifts the ban at the next poll. The LAPI reports both as a deletion, and the bouncer tells them apart by the time: a decision that ends within a minute of its expected end counts as run out, so deleting one in its last minute does not lift the ban. Neither does a deletion the bouncer learns of only after that end, for example because it was stopped. Once the decision has ended, use the bouncer's `unban` command.
+- **Shorter than the decision**: the ban ends at the override, and the periodic resync does not apply it again while CrowdSec still holds the decision. A restart of the bouncer does, for one more override period.
+
+Bans stored by releases before these rules, and decisions without a readable duration, end with their decision.
 
 ### Filter pipeline stages
 
@@ -442,7 +455,7 @@ On startup, stored bans that `BLOCK_WHITELIST` now covers, private addresses, an
 
 ## Decision Rate Limiting
 
-A token-bucket rate limiter can throttle how fast decisions are dequeued and applied to UniFi during large ban waves. When the limiter is active, excess decisions are queued and processed as tokens refill. Only bans are limited; deleted and expired decisions are applied at once, so a restart against a LAPI holding many expired decisions does not stay unready while they are worked through.
+A token-bucket rate limiter can throttle how fast decisions are dequeued and applied to UniFi during large ban waves. When the limiter is active, excess decisions are queued and processed as tokens refill. Every decision counts, so an address with several decisions uses several tokens. Only bans are limited; deleted and expired decisions are applied at once, so a restart against a LAPI holding many expired decisions does not stay unready while they are worked through.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -473,13 +486,13 @@ When the UniFi controller returns a 401 Unauthorized, only one goroutine perform
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DATA_DIR` | `/data` | Directory for the bbolt database file (`bouncer.db`). Mount as a named Docker volume for persistence. |
-| `BAN_TTL` | `168h` | Maximum ban length (default 7 days). When a decision is received, its expiry is capped at `now + BAN_TTL`; this applies to decisions with no duration, an unparseable duration, or one longer than `BAN_TTL`. A `BLOCK_SCENARIO_DURATION_MAP` override is not capped. The janitor lifts expired bans every `JANITOR_INTERVAL` and the unban reaches UniFi at the next sync. If CrowdSec still holds the decision, a restart or the periodic `CROWDSEC_RESYNC_INTERVAL` re-read applies it again for another `BAN_TTL`. `BAN_TTL` also bounds how long a failing blocklist feed keeps its bans, and caps manual `ban --duration`. |
+| `BAN_TTL` | `168h` | Maximum ban length (default 7 days). When a decision is received, its expiry is capped at `now + BAN_TTL`; this applies to decisions with no duration, an unparseable duration, or one longer than `BAN_TTL`. A `BLOCK_SCENARIO_DURATION_MAP` override is not capped. The janitor lifts expired bans every `JANITOR_INTERVAL` and the unban reaches UniFi at the next sync. If CrowdSec still holds the decision, a restart or the periodic `CROWDSEC_RESYNC_INTERVAL` re-read applies it again for another `BAN_TTL`; a ban that ended by a duration override is only applied again by a restart. `BAN_TTL` also bounds how long a failing blocklist feed keeps its bans, and caps manual `ban --duration`. |
 
-The database contains four bbolt buckets:
+The database contains five bbolt buckets:
 
 | Bucket | Contents |
 |--------|---------|
-| `bans` | IP → BanEntry (recorded at, expires at, IPv6 flag, claims per source, pending flag) |
+| `bans` | IP → BanEntry (recorded at, expires at, IPv6 flag, claims per source, end of each decision its claim outlives, pending flag) |
 | `groups` | Shard cache (UniFi ID, shard index, family, members) |
 | `policies` | Zone policy / legacy rule cache |
 | `events` | Ban audit trail ring buffer (see [Ban History](#ban-history)) |
@@ -620,7 +633,7 @@ The bouncer can POST a JSON notification to a webhook URL when significant event
 | `ban_entry_refused` | The controller refused a ban entry, which is left out of its shard for an hour and then offered again. Repeats at most once an hour per entry and site | `{"site", "family", "shard", "entry", "retry_in_seconds"}` |
 | `cloudflare_whitelist_sync_failed` | The initial, a periodic, or a SIGHUP-triggered Cloudflare whitelist sync failed. Repeats at most once an hour | `{"phase": "initial"}`, `{"phase": "refresh"}` or `{"phase": "reload"}` |
 
-The events that repeat at most once an hour add `"suppressed": N` to `detail` when N more of them were held back since the previous one, so a persistent failure does not flood the receiver. The controller's error text is in the bouncer's log, not in the payload.
+The events that repeat at most once an hour add `"suppressed": N` to `detail` when N more of them were held back since the previous one, so a persistent failure does not flood the receiver. When such an event is dropped or `WEBHOOK_URL` does not accept it, the next one about the same subject is sent without waiting for the hour and counts the lost one in `suppressed`. The controller's error text is in the bouncer's log, not in the payload.
 
 ### Notification payload
 

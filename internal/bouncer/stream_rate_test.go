@@ -28,8 +28,8 @@ func startupSyncTime(t *testing.T, limiter *rate.Limiter, block *models.Decision
 	synced := make(chan struct{})
 	b.OnStartupSynced(func() { close(synced); cancel() })
 
-	stream := make(chan *models.DecisionsStreamResponse, 1)
-	stream <- block
+	stream := make(chan decisionBlock, 1)
+	stream <- decisionBlock{block, time.Now()}
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() { done <- b.consumeStream(ctx, stream, make(chan error)) }()

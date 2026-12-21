@@ -15,6 +15,9 @@ type Claim struct {
 	IPv6   bool
 	Source string
 	Expiry time.Time
+	// DecisionEnd is when the CrowdSec decision behind the claim ends, set
+	// only when the claim is meant to outlive it (see ReleaseRequest).
+	DecisionEnd time.Time
 }
 
 // ClaimResult is the outcome of one Claim.
@@ -194,7 +197,7 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 		if entry, seen := updates[c.IP]; seen {
 			existing = &entry
 		}
-		entry, wasActive := withClaim(existing, c.IPv6, c.Source, c.Expiry, now)
+		entry, wasActive := withClaim(existing, c, now)
 		updates[c.IP] = *entry
 		p := byIP[c.IP]
 		if p == nil {
@@ -222,19 +225,22 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 	return updates, pending, nil
 }
 
-// withClaim returns a copy of existing (or a new entry) with source's claim
-// set to expiry, and whether the ban was already active before the claim.
-func withClaim(existing *storage.BanEntry, ipv6 bool, source string, expiry, now time.Time) (*storage.BanEntry, bool) {
+// withClaim returns a copy of existing (or a new entry) with claim c recorded,
+// and whether the ban was already active before it.
+func withClaim(existing *storage.BanEntry, c Claim, now time.Time) (*storage.BanEntry, bool) {
+	expiry := c.Expiry.UTC()
 	if existing == nil {
-		entry := &storage.BanEntry{RecordedAt: now, IPv6: ipv6, Pending: true,
-			Claims: map[string]time.Time{source: expiry.UTC()}}
-		entry.ExpiresAt = expiry.UTC()
+		entry := &storage.BanEntry{RecordedAt: now, IPv6: c.IPv6, Pending: true,
+			Claims: map[string]time.Time{c.Source: expiry}}
+		entry.ExpiresAt = expiry
+		entry.DecisionEnds = withDecisionEnd(nil, c)
 		return entry, false
 	}
 	entry := *existing
 	entry.Claims = claimsFor(*existing)
 	wasActive := active(entry.Claims, now)
-	entry.Claims[source] = expiry.UTC()
+	entry.Claims[c.Source] = expiry
+	entry.DecisionEnds = withDecisionEnd(existing.DecisionEnds, c)
 	entry.ExpiresAt = latestExpiry(entry.Claims)
 	entry.Pending = entry.Pending || !wasActive
 	return &entry, wasActive

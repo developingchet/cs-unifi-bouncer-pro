@@ -219,13 +219,13 @@ The standalone Network Application ends at 10.6. UniFi Network 11 is self-hosted
 The bouncer must reach **both** your CrowdSec LAPI and your UniFi controller from inside the container.
 
 **For `CROWDSEC_LAPI_URL`**, common values are:
-- `http://crowdsec:8080` — if CrowdSec is in Docker Compose and on the same network (no specific network name required — use your default bridge)
+- `http://crowdsec:8080`: if CrowdSec and the bouncer share a user-defined Docker network. Services of one Compose file do; for separate Compose projects, attach both to the same external network. Container names do not resolve on Docker's default bridge
 - `http://192.168.1.100:8080` — if CrowdSec is on the Docker host, use the host IP
 - `http://host.docker.internal:8080` — Docker Desktop trick to reach the host from inside a container
 
 **For `UNIFI_URL`**, similarly ensure it's reachable — typically `https://192.168.1.1` or a hostname like `https://unifi.local`.
 
-If both are on the same Docker network naturally (via docker-compose service names), no additional network configuration is needed. If they are on different networks or different hosts, adjust the URLs accordingly.
+If CrowdSec and the bouncer are services of the same Compose file, no additional network configuration is needed. If they are on different networks or different hosts, adjust the URLs accordingly.
 
 ### Step 5: Pull the Docker Image
 
@@ -273,7 +273,7 @@ docker logs cs-unifi-bouncer-pro
 Look for these startup log lines (exact field order may vary):
 
 ```json
-{"level":"info","version":"v2.5.0","msg":"cs-unifi-bouncer-pro starting"}
+{"level":"info","version":"v2.6.0","msg":"cs-unifi-bouncer-pro starting"}
 {"level":"info","addr":"[::]:8081","msg":"health server started"}
 {"level":"info","sites":["default"],"msg":"loading firewall infrastructure"}
 {"level":"info","addr":":9090","msg":"Prometheus metrics server started"}
@@ -405,7 +405,7 @@ docker logs cs-unifi-bouncer-pro
 ```
 
 To stay on a release until you choose to move, set
-`BOUNCER_IMAGE=developingchet/cs-unifi-bouncer-pro:2.5.0` in `.env`, or pin the
+`BOUNCER_IMAGE=developingchet/cs-unifi-bouncer-pro:2.6.0` in `.env`, or pin the
 `@sha256:` digest that `cosign verify` printed; that digest runs exactly the
 image that was checked, even if a tag were later moved.
 

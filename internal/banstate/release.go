@@ -9,7 +9,15 @@ import (
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 )
 
-type ReleaseRequest struct{ IP, Source string }
+// ReleaseRequest names a claim to drop.
+type ReleaseRequest struct {
+	IP, Source string
+	// EndedAt is when CrowdSec ended the decision behind the claim. A claim
+	// that is meant to outlive its decision is kept when the decision simply
+	// ran out, and dropped when it was ended early. The zero time drops the
+	// claim in either case.
+	EndedAt time.Time
+}
 
 // ReleaseBatch returns one result per input. Expiry work rechecks the current
 // record under the claim lock so a concurrent renewal survives an old scan.
@@ -74,11 +82,12 @@ func (m *Manager) releaseChunk(ctx context.Context, reqs []ReleaseRequest, expir
 				continue
 			}
 		} else {
-			if _, held := entry.Claims[r.Source]; !held {
+			if _, held := entry.Claims[r.Source]; !held || Outlives(entry, r.Source, r.EndedAt) {
 				continue
 			}
 			delete(entry.Claims, r.Source)
 		}
+		entry.DecisionEnds = decisionEndsFor(entry)
 		if !active(entry.Claims, now) {
 			indices[r.IP] = i
 			deletes = append(deletes, r.IP)

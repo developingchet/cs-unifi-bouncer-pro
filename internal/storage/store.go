@@ -11,6 +11,9 @@ type BanEntry struct {
 	IPv6       bool
 	Claims     map[string]time.Time
 	Pending    bool
+	// DecisionEnds holds, for each claim that is meant to outlive its
+	// CrowdSec decision, when that decision ends. Other claims have none.
+	DecisionEnds map[string]time.Time `msgpack:",omitempty"`
 }
 
 // EventEntry records a single ban/unban audit event.

@@ -1094,6 +1094,64 @@ func TestDrainSkipsPoliciesOnLegacyFirewallSite(t *testing.T) {
 	}
 }
 
+// legacySites is a controller on which the named sites have no zones.
+type legacySites struct {
+	*testutil.MockController
+	sites []string
+}
+
+func (c legacySites) ListZonePolicies(ctx context.Context, site string) ([]controller.ZonePolicy, error) {
+	if slices.Contains(c.sites, site) {
+		return nil, &controller.ErrBadRequest{
+			Body: `{"statusCode":400,"code":"api.firewall.zone-based-firewall-not-configured","message":"Zone Based Firewall is not configured"}`,
+		}
+	}
+	return c.MockController.ListZonePolicies(ctx, site)
+}
+
+func TestSyncLeavesLegacyFirewallSitesAlone(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("1.1.1.0/24\n"))
+	}))
+	defer srv.Close()
+	provider := NewCloudflareProvider(srv.URL, srv.URL)
+	provider.HTTPClient = srv.Client()
+	pair := ZonePairConfig{SrcName: "External", DstName: "Dmz", SrcZoneID: "zone-external", DstZoneID: "zone-dmz"}
+	branchOnly := pair
+	branchOnly.Site = "branch"
+
+	tests := []struct {
+		name    string
+		legacy  []string
+		pairs   []ZonePairConfig
+		wantErr error
+		want    map[string]bool // sites that get the address list
+	}{
+		{"one of two sites", []string{"branch"}, []ZonePairConfig{pair}, nil, map[string]bool{"default": true}},
+		{"every site", []string{"default", "branch"}, []ZonePairConfig{pair}, ErrNoZoneFirewall, nil},
+		{"the only site with a pair", []string{"branch"}, []ZonePairConfig{branchOnly}, ErrNoZoneFirewall, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := legacySites{testutil.NewMockController(), tt.legacy}
+			mgr := NewManager(ctrl, []string{"default", "branch"}, provider, zerolog.Nop())
+			mgr.SetIPv6(false)
+			if err := mgr.Sync(context.Background(), tt.pairs); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Sync = %v, want %v", err, tt.wantErr)
+			}
+			for _, site := range []string{"default", "branch"} {
+				lists, err := ctrl.ListTrafficMatchingLists(context.Background(), site)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := len(lists) > 0; got != tt.want[site] {
+					t.Errorf("site %s has lists: %v, want %v", site, got, tt.want[site])
+				}
+			}
+		})
+	}
+}
+
 func TestDrainReportsOtherPolicyListErrors(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	mgr := NewManager(ctrl, []string{"test-site"}, nil, zerolog.Nop())

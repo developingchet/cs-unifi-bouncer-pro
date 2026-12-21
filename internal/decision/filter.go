@@ -58,6 +58,10 @@ type FilterResult struct {
 	IPv6             bool
 	Duration         time.Duration
 	DurationOverride bool
+	// DecisionDuration is the decision's own remaining duration, whatever
+	// override replaced it in Duration. It is zero or negative for a decision
+	// that has ended, and zero when the decision carries none.
+	DecisionDuration time.Duration
 }
 
 // stage labels for metrics
@@ -199,6 +203,8 @@ func filter(d *models.Decision, cfg FilterConfig, log zerolog.Logger, deleted bo
 		return FilterResult{}
 	}
 
+	ownDuration := dur
+
 	// Per-scenario duration override: if the scenario contains any configured key
 	// as a substring, replace the duration with the mapped value.
 	matchedKey := ""
@@ -218,6 +224,7 @@ func filter(d *models.Decision, cfg FilterConfig, log zerolog.Logger, deleted bo
 		IPv6:             isV6,
 		Duration:         dur,
 		DurationOverride: matchedKey != "",
+		DecisionDuration: ownDuration,
 	}
 }
 

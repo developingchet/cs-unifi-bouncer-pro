@@ -29,7 +29,7 @@ func TestBouncer_BlockDecisionTypes(t *testing.T) {
 			}
 			typ, scope, ip := "captcha", "ip", "198.51.100.9"
 			d := &models.Decision{ID: 7, Type: &typ, Scope: &scope, Value: &ip}
-			b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "stream")
+			b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "stream", time.Now())
 			if len(jobs) != tt.wantJobs {
 				t.Fatalf("jobs = %+v, want %d", jobs, tt.wantJobs)
 			}

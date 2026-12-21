@@ -60,6 +60,18 @@ func (l *repeatLimiter) allow(key string) (bool, int) {
 	return true, 0
 }
 
+// failed records that the delivery allowed for key did not arrive: the next
+// event for key is let through at once and counts the lost one, and the held
+// ones it reported, as suppressed.
+func (l *repeatLimiter) failed(key string, held int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if state, ok := l.subjects[key]; ok {
+		state.sent = time.Time{}
+		state.suppressed += held + 1
+	}
+}
+
 // forgetExpired drops subjects whose interval has passed. Callers hold l.mu.
 func (l *repeatLimiter) forgetExpired(now time.Time) {
 	maps.DeleteFunc(l.subjects, func(_ string, state *repeatState) bool {
@@ -70,12 +82,14 @@ func (l *repeatLimiter) forgetExpired(now time.Time) {
 // FireLimited queues event like Fire, but at most once per hour for one
 // subject (a shard, a ban entry, a sync). A later delivery for the subject
 // carries "suppressed" in its detail: how many were held back since the
-// previous one. detail is not modified.
+// previous one, or lost because the queue was full or the endpoint did not
+// accept them. detail is not modified.
 func (n *Notifier) FireLimited(event, subject string, detail map[string]any) {
 	if !n.wants(event) {
 		return
 	}
-	ok, suppressed := n.repeats.allow(event + "\x00" + subject)
+	key := event + "\x00" + subject
+	ok, suppressed := n.repeats.allow(key)
 	if !ok {
 		return
 	}
@@ -88,5 +102,5 @@ func (n *Notifier) FireLimited(event, subject string, detail map[string]any) {
 	if len(out) > 0 {
 		payload = out
 	}
-	n.enqueue(event, payload)
+	n.enqueue(event, payload, func() { n.repeats.failed(key, suppressed) })
 }

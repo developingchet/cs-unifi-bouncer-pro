@@ -46,7 +46,7 @@ workflow identity. Docker Hub and `ghcr.io/developingchet/cs-unifi-bouncer-pro`
 each store their own copy of the signature and attestations.
 
 ```bash
-cosign verify developingchet/cs-unifi-bouncer-pro:2.5.0 \
+cosign verify developingchet/cs-unifi-bouncer-pro:2.6.0 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 ```
@@ -61,7 +61,7 @@ binaries, signed through GitHub Actions OIDC. Each image attestation is also
 pushed to its registry.
 
 ```bash
-gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:2.5.0 \
+gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:2.6.0 \
   --repo developingchet/cs-unifi-bouncer-pro
 gh attestation verify cs-unifi-bouncer-pro-linux-amd64 \
   --repo developingchet/cs-unifi-bouncer-pro
@@ -109,7 +109,8 @@ GHCR.
 - Profile path: `security/seccomp-unifi.json`
 - Default action: `SCMP_ACT_ERRNO` — all syscalls are denied unless explicitly
   listed.
-- Allowlist: the syscalls required by the Go runtime, bbolt, and TLS network I/O.
+- Allowlist: the syscalls required by the Go runtime, bbolt, and TLS network I/O,
+  with the variants 32-bit ARM uses in their place.
 - Namespaces: `clone` is allowed only when none of the namespace flags
   (`CLONE_NEWNS`, `CLONE_NEWCGROUP`, `CLONE_NEWUTS`, `CLONE_NEWIPC`,
   `CLONE_NEWUSER`, `CLONE_NEWPID`, `CLONE_NEWNET`) are set. `clone3` returns
@@ -120,10 +121,12 @@ CI validation runs on every push and pull request in two stages
 (`.github/workflows/ci.yml`):
 
 1. Job **"Validate Seccomp Profile"** (`validate-seccomp`) — static JSON
-   validation via `scripts/validate-seccomp.sh`.
+   validation via `scripts/validate-seccomp.sh`, which also fails when
+   the profile allows a syscall but not the 32-bit ARM call that stands in for
+   it, as listed in `SECURITY.md`.
 
 2. Job **"Seccomp Integration Test"** (`test-seccomp`) — builds the production
-   image and runs it under the profile with `--cap-drop ALL` and
+   image for linux/amd64 and runs it under the profile with `--cap-drop ALL` and
    `no-new-privileges:true`: first `version`, then `reconcile` against an
    empty data volume and an unreachable controller, which must open the
    database and fail on the connection (exit 1). Exit code 159 (SIGSYS) or
@@ -227,12 +230,12 @@ Independent verification of each supply chain claim:
 
 ```bash
 # Verify image signature
-cosign verify developingchet/cs-unifi-bouncer-pro:2.5.0 \
+cosign verify developingchet/cs-unifi-bouncer-pro:2.6.0 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
 # Inspect SBOM attestation
-cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.5.0 \
+cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.6.0 \
   --type cyclonedx \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
@@ -242,7 +245,7 @@ cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.5.0 \
 sha256sum --check checksums.txt
 
 # Count allowed syscalls in the seccomp profile
-jq '.syscalls[0].names | length' security/seccomp-unifi.json
+jq '[.syscalls[] | select(.action == "SCMP_ACT_ALLOW") | .names[]] | length' security/seccomp-unifi.json
 
 # Audit Go dependency versions
 go list -m -json all | jq '{module: .Path, version: .Version}'

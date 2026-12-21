@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,10 +43,16 @@ type Bouncer struct {
 	// resyncRejected holds the sources of decisions the filter rejected on
 	// the last resync. Only the resync goroutine touches it.
 	resyncRejected map[string]struct{}
+	// resyncEmpty is set when the last resync found no active decision while
+	// claims were held. Only the resync goroutine touches it.
+	resyncEmpty bool
 	// resyncDeleted tracks stream deletions that race with a resync.
 	resyncDeleted resyncDeletions
-	recorder      MetricsRecorder
-	limiter       *rate.Limiter // nil when rate limiting is disabled
+	// shortOverrides keeps the resync from repeating bans that have served
+	// their duration override.
+	shortOverrides shortOverrides
+	recorder       MetricsRecorder
+	limiter        *rate.Limiter // nil when rate limiting is disabled
 	// onStartupSynced callbacks run once, in order, after the first decision batch is applied.
 	onStartupSynced []func()
 	startupDurable  atomic.Bool
@@ -120,8 +127,8 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 
 // Run starts all goroutines and blocks until ctx is cancelled or a fatal error occurs.
 func (b *Bouncer) Run(ctx context.Context) error {
-	if err := b.streamBnc.Init(); err != nil {
-		return fmt.Errorf("init CrowdSec stream: %w", err)
+	if err := b.initStream(); err != nil {
+		return err
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -159,6 +166,19 @@ func (b *Bouncer) Run(ctx context.Context) error {
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
+	return nil
+}
+
+// initStream prepares the LAPI stream client. The LAPI is asked for every
+// decision, not only the longest per address: the filters may reject the
+// longest one and accept another, and each decision holds its own claim, which
+// only a report of its own deletion releases.
+func (b *Bouncer) initStream() error {
+	if err := b.streamBnc.Init(); err != nil {
+		return fmt.Errorf("init CrowdSec stream: %w", err)
+	}
+	client := b.streamBnc.APIClient.GetClient()
+	client.Transport = lapihttp.StreamAllDecisions(client.Transport)
 	return nil
 }
 
@@ -207,16 +227,17 @@ func (b *Bouncer) completeStartupSync() {
 func (b *Bouncer) processStream(ctx context.Context) error {
 	runErr := make(chan error, 1)
 	child, cancel := context.WithCancel(ctx)
+	blocks := make(chan decisionBlock)
 	stopped := make(chan struct{})
-	go func() { defer close(stopped); runErr <- b.streamBnc.Run(child) }()
-	err := b.consumeStream(child, b.streamBnc.Stream, runErr)
+	go func() { defer close(stopped); runErr <- b.pollStream(child, blocks) }()
+	err := b.consumeStream(child, blocks, runErr)
 	cancel()
 	<-stopped
 	return err
 }
 
 // consumeStream applies decision blocks until ctx ends or the stream fails.
-func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.DecisionsStreamResponse, runErr <-chan error) error {
+func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan decisionBlock, runErr <-chan error) error {
 	durable := false
 	for {
 		select {
@@ -224,17 +245,17 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.Decis
 			return nil
 		case err := <-runErr:
 			return streamResult(ctx, err)
-		case decisions, ok := <-stream:
+		case block, ok := <-stream:
 			if !ok {
 				select {
 				case <-ctx.Done():
 					return nil
 				default:
-					// Run closes the stream immediately before returning its error.
+					// The stream is closed immediately before its error is sent.
 					return streamError(<-runErr)
 				}
 			}
-			if decisions == nil {
+			if block.decisions == nil {
 				continue
 			}
 			if !durable && !b.cfg.DryRun {
@@ -242,7 +263,7 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan *models.Decis
 					return fmt.Errorf("begin startup snapshot: %w", err)
 				}
 			}
-			complete := b.handleDecisionBlock(ctx, decisions, "stream")
+			complete := b.handleDecisionBlock(ctx, block.decisions, "stream", block.at)
 			if !complete {
 				// A persistence failure or shutdown can cut a block short. The callbacks
 				// assume every active decision has been applied, so after a
@@ -310,9 +331,10 @@ const decisionBatchSize = 500
 // handleDecisionBlock applies one batch of decisions, new ones before
 // deleted ones, in batches of up to decisionBatchSize. source labels the
 // decisions_processed metric: "stream" for the LAPI stream, "resync" for the
-// periodic full pull. It reports false when ctx ended before every decision
-// of the block was admitted.
-func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string) (complete bool) {
+// periodic full pull. at is when the LAPI reported the decisions, which their
+// remaining durations count from. It reports false when ctx ended before every
+// decision of the block was admitted.
+func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string, at time.Time) (complete bool) {
 	if decisions == nil {
 		b.log.Warn().Msg("ignoring empty CrowdSec decision block")
 		return true
@@ -329,7 +351,7 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 		decisions []*models.Decision
 	}{{"ban", decisions.New}, {"delete", decisions.Deleted}} {
 		for _, d := range list.decisions {
-			job, ok := b.decisionJob(d, list.action, source)
+			job, ok := b.decisionJob(d, list.action, source, at)
 			if !ok {
 				continue
 			}
@@ -393,9 +415,10 @@ func (b *Bouncer) runJobs(ctx context.Context, jobs []SyncJob) bool {
 	return ok
 }
 
-// decisionJob filters d and builds its job. It reports false for a decision
-// that is filtered out or must be skipped.
-func (b *Bouncer) decisionJob(d *models.Decision, action, source string) (SyncJob, bool) {
+// decisionJob filters d, which the LAPI reported at the given time, and builds
+// its job. It reports false for a decision that is filtered out or must be
+// skipped.
+func (b *Bouncer) decisionJob(d *models.Decision, action, source string, at time.Time) (SyncJob, bool) {
 	filter := decision.Filter
 	if action == "delete" {
 		filter = decision.FilterDeleted
@@ -437,6 +460,14 @@ func (b *Bouncer) decisionJob(d *models.Decision, action, source string) (SyncJo
 		job.DurationOverride = result.DurationOverride
 		job.Origin = deref(d.Origin)
 		job.RemediationType = deref(d.Type)
+		if result.DurationOverride && result.DecisionDuration > 0 {
+			job.DecisionEnd = at.Add(result.DecisionDuration)
+			if b.cfg.CrowdSecResyncInterval > 0 && job.ExpiresAt.Before(job.DecisionEnd) {
+				b.shortOverrides.note(decisionID, job.ExpiresAt, job.DecisionEnd)
+			}
+		}
+	} else if deref(d.Duration) != "" {
+		job.EndedAt = at.Add(result.DecisionDuration)
 	}
 	return job, true
 }
@@ -448,9 +479,12 @@ func deref(s *string) string {
 	return *s
 }
 
+// decisionIDPrefix starts the claim source of a decision with a LAPI ID.
+const decisionIDPrefix = "crowdsec:id:"
+
 func decisionSource(d *models.Decision) string {
 	if d.ID != 0 {
-		return fmt.Sprintf("crowdsec:id:%d", d.ID)
+		return decisionIDPrefix + strconv.FormatInt(d.ID, 10)
 	}
 	if d.UUID != "" {
 		return "crowdsec:uuid:" + d.UUID

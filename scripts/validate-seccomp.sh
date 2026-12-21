@@ -62,6 +62,32 @@ if [ ${#MISSING[@]} -gt 0 ]; then
   echo "(This may be intentional for a minimal profile — review before merging)"
 fi
 
+# On 32-bit ARM the image makes other calls in place of some of the 64-bit
+# ones. A profile that lists the architecture and allows the call on the left
+# has to allow the one on the right, or the linux/arm/v7 image fails where the
+# others run.
+ARM_VARIANTS=(
+  "clock_gettime:clock_gettime64" "clock_nanosleep:clock_nanosleep_time64"
+  "fcntl:fcntl64" "fstat:fstat64" "fstatfs:fstatfs64" "fstatfs:statfs64"
+  "ftruncate:ftruncate64" "futex:futex_time64" "lseek:_llseek" "mmap:mmap2"
+  "newfstatat:fstatat64" "openat:open" "ppoll:ppoll_time64"
+  "pselect6:pselect6_time64" "stat:stat64"
+  "timerfd_gettime:timerfd_gettime64" "timerfd_settime:timerfd_settime64"
+)
+if jq -e '(.architectures // []) | index("SCMP_ARCH_ARM")' "$PROFILE" > /dev/null; then
+  MISSING_ARM=()
+  for pair in "${ARM_VARIANTS[@]}"; do
+    if grep -qx "${pair%%:*}" <<<"$ALLOWLIST" && ! grep -qx "${pair##*:}" <<<"$ALLOWLIST"; then
+      MISSING_ARM+=("${pair##*:}")
+    fi
+  done
+  if [ ${#MISSING_ARM[@]} -gt 0 ]; then
+    echo "ERROR: SCMP_ARCH_ARM is listed, but these 32-bit syscalls are not in the allowlist:"
+    printf '  - %s\n' "${MISSING_ARM[@]}"
+    exit 1
+  fi
+fi
+
 # Namespace-creating syscalls must not be allowed unconditionally. clone is
 # allowed only with an argument filter that rejects the namespace flags, and
 # clone3 (whose flags live in a struct seccomp cannot inspect) must be denied

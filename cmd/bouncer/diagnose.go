@@ -201,7 +201,9 @@ func probeLAPI(ctx context.Context, cfg *config.Config, authenticate bool) diagC
 	if !authenticate {
 		return probeLAPIHealth(ctx, client, base)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/decisions?limit=1", nil)
+	// A GET would move the bouncer's last pull time in the LAPI and make a
+	// running daemon's stream miss deletions.
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, base+"/v1/decisions?limit=1", nil)
 	if err != nil {
 		return diagCheck{name, "FAIL", err.Error()}
 	}

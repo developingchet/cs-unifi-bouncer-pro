@@ -103,6 +103,28 @@
     },
     {
       "names": [
+        "_llseek",
+        "clock_gettime64",
+        "clock_nanosleep_time64",
+        "fcntl64",
+        "fstat64",
+        "fstatat64",
+        "fstatfs64",
+        "ftruncate64",
+        "futex_time64",
+        "mmap2",
+        "open",
+        "ppoll_time64",
+        "pselect6_time64",
+        "stat64",
+        "statfs64",
+        "timerfd_gettime64",
+        "timerfd_settime64"
+      ],
+      "action": "SCMP_ACT_ALLOW"
+    },
+    {
+      "names": [
         "clone"
       ],
       "action": "SCMP_ACT_ALLOW",

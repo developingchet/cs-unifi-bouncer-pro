@@ -71,7 +71,7 @@ action — all syscalls are denied unless explicitly listed. `clone` is allowed
 only without namespace flags, and `clone3` fails with `ENOSYS` so that the Go
 runtime and runc fall back to `clone`, whose flags the filter can inspect.
 
-The allowlist is grouped into three categories:
+The allowlist is grouped into four categories:
 
 #### Go runtime initialization (required at startup, not called by application logic)
 
@@ -135,6 +135,24 @@ The allowlist is grouped into three categories:
 | `dup` / `dup2` / `dup3` | File descriptor management |
 | `fcntl` | File descriptor flags (bbolt, net) |
 | `fchmod` | bbolt database file permission hardening |
+
+#### 32-bit ARM variants
+
+On `linux/arm/v7` the kernel has separate calls for 64-bit offsets and times. The
+profile allows those in the table, so that the published armv7 image can run under
+it too. `scripts/validate-seccomp.sh` fails when one of them is missing while the
+call it stands in for is allowed. CI runs the profile itself on amd64 only.
+
+| Syscall | Stands in for |
+|---|---|
+| `mmap2` | `mmap` |
+| `open` | `openat`; the Go runtime uses it on 32-bit ARM to read files in `/proc` and `/sys` at startup |
+| `fstat64` / `fstatat64` / `stat64` | `fstat` / `newfstatat` / `stat` |
+| `fstatfs64` / `statfs64` | `fstatfs` |
+| `ftruncate64` / `_llseek` / `fcntl64` | `ftruncate` / `lseek` / `fcntl` |
+| `futex_time64` / `clock_gettime64` / `clock_nanosleep_time64` | `futex` / `clock_gettime` / `clock_nanosleep` |
+| `ppoll_time64` / `pselect6_time64` | `ppoll` / `pselect6` |
+| `timerfd_settime64` / `timerfd_gettime64` | `timerfd_settime` / `timerfd_gettime` |
 
 #### Syscalls intentionally excluded
 
@@ -209,12 +227,12 @@ To verify a release image:
 
 ```bash
 # Verify Cosign signature
-cosign verify developingchet/cs-unifi-bouncer-pro:2.5.0 \
+cosign verify developingchet/cs-unifi-bouncer-pro:2.6.0 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
 # Download and verify SBOM
-cosign download attestation developingchet/cs-unifi-bouncer-pro:2.5.0 \
+cosign download attestation developingchet/cs-unifi-bouncer-pro:2.6.0 \
   | jq -r '.payload | @base64d | fromjson | .predicate'
 ```
 

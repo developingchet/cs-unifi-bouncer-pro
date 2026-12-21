@@ -14,6 +14,14 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// The daemon answers at its own limit at the latest, and the client is still
+// there to print it.
+func TestBanCommandOutwaitsDaemon(t *testing.T) {
+	if margin := banCommandTimeout - bouncer.ControlBanTimeout; margin < 10*time.Second {
+		t.Errorf("the client waits %v longer than the daemon, want at least 10s", margin)
+	}
+}
+
 func TestManualMessagesStateWhatDryRunWouldDo(t *testing.T) {
 	expires := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	tests := []struct {

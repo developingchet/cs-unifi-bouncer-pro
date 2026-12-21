@@ -77,7 +77,7 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status ip 203.0.113.42
 CrowdSec must be reachable from the bouncer container: either attach it to the same Docker network under the `crowdsec` name used by the default LAPI URL, or set `CROWDSEC_LAPI_URL` and uncomment its line in the compose file.
 
 The compose file runs `latest`. To run a specific release instead, set
-`BOUNCER_IMAGE` in `.env`, for example to `developingchet/cs-unifi-bouncer-pro:2.5.0`
+`BOUNCER_IMAGE` in `.env`, for example to `developingchet/cs-unifi-bouncer-pro:2.6.0`
 or to an `@sha256:` digest that `cosign verify` reported.
 
 For the full setup guide including advanced configuration, multi-site deployments,

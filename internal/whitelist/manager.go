@@ -75,6 +75,10 @@ func whitelistName(kind string, pair ZonePairConfig, suffix string) string {
 	return whitelistPrefix + kind + pair.SrcName + "-" + pair.DstName + suffix
 }
 
+// ErrNoZoneFirewall is returned by Sync when it whitelisted nothing because
+// every site with a zone pair is on the legacy firewall.
+var ErrNoZoneFirewall = errors.New("no site with a Cloudflare zone pair uses the zone-based firewall")
+
 // Sync fetches current Cloudflare IPs and ensures TMLs are up to date.
 // Call at startup and on each weekly tick. A sync is one listing pass (see
 // controller.BeginPass): with a Controller wrapped by
@@ -96,6 +100,7 @@ func (m *Manager) Sync(ctx context.Context, zonePairs []ZonePairConfig) error {
 	}
 
 	var siteErrors []error
+	synced, skipped := 0, 0
 	for _, site := range m.sites {
 		pairs := config.SitePairs(zonePairs, site, func(p ZonePairConfig) string { return p.Site })
 		if len(pairs) == 0 {
@@ -106,15 +111,37 @@ func (m *Manager) Sync(ctx context.Context, zonePairs []ZonePairConfig) error {
 			}
 			continue
 		}
-		if err := m.syncSite(ctx, site, ipv4, ipv6, pairs); err != nil {
+		err := m.syncSite(ctx, site, ipv4, ipv6, pairs)
+		if errors.Is(err, ErrNoZoneFirewall) {
+			m.log.Debug().Str("site", site).Msg("Cloudflare whitelist: site has no zone-based firewall, skipped")
+			skipped++
+			continue
+		}
+		synced++
+		if err != nil {
 			m.log.Error().Err(err).Str("site", site).Msg("Cloudflare whitelist sync failed for site")
 			siteErrors = append(siteErrors, fmt.Errorf("site %s: %w", site, err))
 		}
 	}
+	if synced == 0 && skipped > 0 && len(siteErrors) == 0 {
+		return ErrNoZoneFirewall
+	}
 	return errors.Join(siteErrors...)
 }
 
+// syncSite returns ErrNoZoneFirewall, and changes nothing, when site is on the
+// legacy firewall.
 func (m *Manager) syncSite(ctx context.Context, site string, ipv4, ipv6 []string, zonePairs []ZonePairConfig) error {
+	// The policies are listed before any list is created, so a site without
+	// zones for the whitelist is left as it is.
+	existingPolicies, err := m.ctrl.ListZonePolicies(ctx, site)
+	if controller.ZoneFirewallNotConfigured(err) {
+		return ErrNoZoneFirewall
+	}
+	if err != nil {
+		return fmt.Errorf("list zone policies for site %s: %w", site, err)
+	}
+
 	// Build items slices for IP TMLs.
 	v4Items := make([]controller.TrafficMatchingListItem, 0, len(ipv4))
 	for _, cidr := range ipv4 {
@@ -135,11 +162,6 @@ func (m *Manager) syncSite(ctx context.Context, site string, ipv4, ipv6 []string
 		if tmlV6, err = m.ensureTML(ctx, site, TMLNameV6, "IPV6_ADDRESSES", v6Items); err != nil {
 			return fmt.Errorf("ensure v6 TML: %w", err)
 		}
-	}
-
-	existingPolicies, err := m.ctrl.ListZonePolicies(ctx, site)
-	if err != nil {
-		return fmt.Errorf("list zone policies for site %s: %w", site, err)
 	}
 
 	// Ensure ALLOW policies for each zone pair, creating port TMLs as needed.
