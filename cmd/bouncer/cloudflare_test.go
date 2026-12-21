@@ -32,6 +32,25 @@ func (s *recordingSyncer) Sync(_ context.Context, pairs []whitelist.ZonePairConf
 	return nil
 }
 
+type syncerFunc func() error
+
+func (f syncerFunc) Sync(context.Context, []whitelist.ZonePairConfig) error { return f() }
+
+// A whitelist that no site can use is said once, as a warning and not as a
+// finished sync or a failure to retry.
+func TestWhitelistSyncWarnsWhenNoSiteHasZones(t *testing.T) {
+	var logs bytes.Buffer
+	calls := 0
+	err := syncWhitelist(context.Background(), syncerFunc(func() error { calls++; return whitelist.ErrNoZoneFirewall }), nil)
+	reportWhitelistSync(err, "initial", nil, zerolog.New(&logs), "failed", "complete")
+	if calls != 1 {
+		t.Errorf("synced %d times, want 1", calls)
+	}
+	if got := logs.String(); !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, "has no effect") || strings.Contains(got, "complete") {
+		t.Errorf("log = %s, want only a warning that the whitelist has no effect", got)
+	}
+}
+
 // A SIGHUP that changes CLOUDFLARE_ZONE_PAIRS_FILE reaches the refresh loop,
 // which syncs the whitelist with the new pairs at once.
 func TestReloadZonesSyncsChangedCloudflarePairs(t *testing.T) {

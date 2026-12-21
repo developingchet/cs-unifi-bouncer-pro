@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -153,15 +154,27 @@ func startCloudflareWhitelist(ctx context.Context, cfg *config.Config, ctrl cont
 	if zm != nil {
 		mgr.SetBlockRecreator(zm)
 	}
-	if err := syncWhitelist(ctx, mgr, pairs); err != nil {
-		log.Error().Err(err).
-			Msg("initial Cloudflare whitelist sync FAILED — Cloudflare IPs will NOT be whitelisted until next tick; false positives possible")
-		metrics.CloudflareWhitelistSyncErrors.Inc()
-		fireCloudflareSyncFailed(notifier, "initial")
-	} else {
-		log.Info().Msg("Cloudflare whitelist initial sync complete")
-	}
+	reportWhitelistSync(syncWhitelist(ctx, mgr, pairs), "initial", notifier, log,
+		"initial Cloudflare whitelist sync FAILED: Cloudflare IPs will NOT be whitelisted until next tick; false positives possible",
+		"Cloudflare whitelist initial sync complete")
 	return mgr
+}
+
+// reportWhitelistSync logs the result of a whitelist sync with the message
+// for a failure or for success. A failure is also counted and sent to the
+// webhook. A whitelist that no site can use is a warning: a retry changes
+// nothing about it.
+func reportWhitelistSync(err error, phase string, notifier *webhook.Notifier, log zerolog.Logger, failed, complete string) {
+	switch {
+	case err == nil:
+		log.Info().Msg(complete)
+	case errors.Is(err, whitelist.ErrNoZoneFirewall):
+		log.Warn().Err(err).Msg("CLOUDFLARE_WHITELIST_ENABLED has no effect: ALLOW policies need the zone-based firewall")
+	default:
+		log.Error().Err(err).Msg(failed)
+		metrics.CloudflareWhitelistSyncErrors.Inc()
+		fireCloudflareSyncFailed(notifier, phase)
+	}
 }
 
 // whitelistSyncer is the part of whitelist.Manager the refresh loop uses.
@@ -181,21 +194,11 @@ func runCloudflareRefresh(ctx context.Context, mgr whitelistSyncer, source *clou
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := syncWhitelist(ctx, mgr, source.Pairs()); err != nil {
-				log.Error().Err(err).Msg("Cloudflare whitelist refresh failed")
-				metrics.CloudflareWhitelistSyncErrors.Inc()
-				fireCloudflareSyncFailed(notifier, "refresh")
-				continue
-			}
-			log.Info().Msg("Cloudflare whitelist refresh complete")
+			reportWhitelistSync(syncWhitelist(ctx, mgr, source.Pairs()), "refresh", notifier, log,
+				"Cloudflare whitelist refresh failed", "Cloudflare whitelist refresh complete")
 		case <-source.Changed():
-			if err := syncWhitelist(ctx, mgr, source.Pairs()); err != nil {
-				log.Error().Err(err).Msg("Cloudflare whitelist sync of the reloaded zone pairs failed")
-				metrics.CloudflareWhitelistSyncErrors.Inc()
-				fireCloudflareSyncFailed(notifier, "reload")
-				continue
-			}
-			log.Info().Msg("Cloudflare whitelist synced with the reloaded zone pairs")
+			reportWhitelistSync(syncWhitelist(ctx, mgr, source.Pairs()), "reload", notifier, log,
+				"Cloudflare whitelist sync of the reloaded zone pairs failed", "Cloudflare whitelist synced with the reloaded zone pairs")
 		}
 	}
 }
@@ -211,8 +214,8 @@ func syncWhitelist(ctx context.Context, mgr whitelistSyncer, pairs []whitelist.Z
 			case <-time.After(delay):
 			}
 		}
-		if err = mgr.Sync(ctx, pairs); err == nil {
-			return nil
+		if err = mgr.Sync(ctx, pairs); err == nil || errors.Is(err, whitelist.ErrNoZoneFirewall) {
+			return err
 		}
 	}
 	return err
