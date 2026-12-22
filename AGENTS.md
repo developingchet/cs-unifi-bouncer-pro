@@ -11,6 +11,7 @@ cs-unifi-bouncer-pro is a Go service that turns CrowdSec ban decisions into fire
 | `internal/lapihttp/`, `internal/decision/` | CrowdSec LAPI client and decision stream |
 | `internal/controller/`, `internal/firewall/` | UniFi API client and zone or legacy firewall objects |
 | `internal/banstate/`, `internal/storage/` | Claims, shards, ban history and bbolt persistence |
+| `internal/abuseipdb/` | Reports of local detections to AbuseIPDB, with their own database |
 | `internal/bouncer/` | Batch processing, reconcile, health and status endpoints |
 | `internal/testutil/` | Fake UniFi server and mock controller used by unit tests |
 | `security/seccomp-unifi.json` | Seccomp profile applied by the Compose files |
