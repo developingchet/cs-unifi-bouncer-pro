@@ -1,5 +1,12 @@
 # Upgrading
 
+## Unreleased
+
+- A feed that covers more than 25% of the IPv4 address space is refused and its previous bans stay. If you import a list of very large countries, raise `BLOCKLIST_MAX_COVERAGE`; the refused fetch logs the share the feed covers.
+- Multicast, `0.0.0.0/8`, `240.0.0.0/4` and other reserved ranges are treated like private ones and are never banned. Stored bans on them are lifted at the next start.
+- The LAPI stream no longer follows redirects, like the other LAPI requests. If a proxy redirects `CROWDSEC_LAPI_URL`, for example from `http://` to `https://`, set the final URL.
+- A policy or rule that has the name of one of the bouncer's but another description is never changed, also when it appears while the bouncer creates its own.
+
 ## From 2.5 to 2.6
 
 - Zone discovery no longer fails when the controller lists a firewall policy without an ID, as some UniFi Network releases before 11 do for generated return policies. Such policies cannot be changed through the API and are left out of discovery. No configuration changes are required.

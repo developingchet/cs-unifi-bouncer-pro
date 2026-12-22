@@ -55,6 +55,8 @@ func TestIsPrivate(t *testing.T) {
 		"10.0.0.1", "172.16.0.1", "192.168.1.1",
 		"127.0.0.1", "169.254.0.1",
 		"::1", "fe80::1", "fd00::1",
+		"0.0.0.0", "0.1.2.3", "192.0.0.8", "198.18.0.1", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+		"::", "ff02::1", "224.0.0.0/8", "198.0.0.0/8",
 	}
 	for _, ip := range privates {
 		if !IsPrivate(ip) {
@@ -62,7 +64,7 @@ func TestIsPrivate(t *testing.T) {
 		}
 	}
 
-	publics := []string{"1.2.3.4", "8.8.8.8", "2001:db8::1", "203.0.113.1"}
+	publics := []string{"1.2.3.4", "8.8.8.8", "2001:db8::1", "203.0.113.1", "192.0.2.1", "198.51.100.1", "198.20.0.1", "223.255.255.255"}
 	for _, ip := range publics {
 		if IsPrivate(ip) {
 			t.Errorf("IsPrivate(%q) should be false", ip)
@@ -151,9 +153,9 @@ func TestIsPrivate_TestNet(t *testing.T) {
 }
 
 func TestIsPrivate_Multicast(t *testing.T) {
-	// 224.0.0.0/4 is multicast — not a private unicast range.
-	if IsPrivate("224.0.0.1") {
-		t.Error("IsPrivate(224.0.0.1) should be false (multicast, not private)")
+	// 224.0.0.0/4 is never a source address, so a ban on it has no effect.
+	if !IsPrivate("224.0.0.1") {
+		t.Error("IsPrivate(224.0.0.1) should be true (multicast)")
 	}
 }
 

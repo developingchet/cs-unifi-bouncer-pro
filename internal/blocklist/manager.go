@@ -116,6 +116,10 @@ type Manager struct {
 	// minPrefixV4 and minPrefixV6 are the shortest prefix lengths accepted
 	// for a feed entry.
 	minPrefixV4, minPrefixV6 int
+
+	// maxCoverage is the largest share of the IPv4 address space a feed may
+	// cover, in percent.
+	maxCoverage int
 }
 
 // NewManager builds a manager for unfiltered feed URLs. maxOutage is how
@@ -148,6 +152,7 @@ func NewFeedManager(feeds []Feed, interval, maxOutage time.Duration, claims *ban
 		client:    feedhttp.NewClient(timeout),
 		maxOutage: maxOutage, lastGood: lastGood, lastSize: make(map[string]int, len(feeds)),
 		minPrefixV4: decision.DefaultMinRangePrefixV4, minPrefixV6: decision.DefaultMinRangePrefixV6,
+		maxCoverage: decision.DefaultMaxFeedCoverage,
 	}
 }
 
@@ -158,6 +163,16 @@ func NewFeedManager(feeds []Feed, interval, maxOutage time.Duration, claims *ban
 func (m *Manager) SetMinPrefixes(v4, v6 int) {
 	m.minPrefixV4 = max(v4, decision.DefaultMinRangePrefixV4)
 	m.minPrefixV6 = max(v6, decision.DefaultMinRangePrefixV6)
+}
+
+// SetMaxCoverage sets the largest share of the IPv4 address space, in percent,
+// a feed may cover; a fetch over it fails and keeps the previous bans. A value
+// outside 1 to 100 keeps the default.
+func (m *Manager) SetMaxCoverage(percent int) {
+	if percent < 1 || percent > 100 {
+		percent = decision.DefaultMaxFeedCoverage
+	}
+	m.maxCoverage = percent
 }
 
 func (m *Manager) Run(ctx context.Context) {

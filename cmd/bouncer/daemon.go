@@ -172,12 +172,14 @@ func serveDaemon(parent context.Context, signals chan os.Signal) error {
 			blMgr := blocklist.NewManager(cfg.BlocklistURLs, cfg.BlocklistRefreshInterval, cfg.BanTTL, claims, protected, cfg.DryRun, log)
 			blMgr.IPv6Disabled = !cfg.FirewallEnableIPv6
 			blMgr.SetMinPrefixes(cfg.BlocklistMinPrefixV4, cfg.BlocklistMinPrefixV6)
+			blMgr.SetMaxCoverage(cfg.BlocklistMaxCoverage)
 			workers.Go(func() { blMgr.Run(ctx) })
 		}
 		if feed := abuseIPDBFeed(cfg); feed.URL != "" {
 			abMgr := blocklist.NewFeedManager([]blocklist.Feed{feed}, cfg.AbuseIPDBRefreshInterval, cfg.BanTTL, claims, protected, cfg.DryRun, log)
 			abMgr.IPv6Disabled = !cfg.FirewallEnableIPv6
 			abMgr.SetMinPrefixes(cfg.BlocklistMinPrefixV4, cfg.BlocklistMinPrefixV6)
+			abMgr.SetMaxCoverage(cfg.BlocklistMaxCoverage)
 			workers.Go(func() { abMgr.Run(ctx) })
 		}
 	}
@@ -257,6 +259,9 @@ func logStartup(cfg *config.Config, log zerolog.Logger) {
 	}
 	if w := cfg.InsecureLAPIURLWarning(); w != "" {
 		log.Warn().Str("url", cfg.CrowdSecLAPIURL).Msg(w)
+	}
+	for _, w := range cfg.InsecureFeedWarnings() {
+		log.Warn().Msg(w)
 	}
 	if cfg.UnifiAPIDebug && log.GetLevel() > zerolog.DebugLevel {
 		log.Warn().Str("log_level", cfg.LogLevel).Msg("UNIFI_API_DEBUG logs at debug level; set LOG_LEVEL=debug to see it")

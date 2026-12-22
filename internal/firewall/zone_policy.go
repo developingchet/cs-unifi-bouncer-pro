@@ -262,6 +262,9 @@ func (zm *ZoneManager) ensurePolicy(ctx context.Context, site string, desired co
 		if lookupErr != nil || !found {
 			return false, fmt.Errorf("create zone policy %s: %w", name, err)
 		}
+		if err := zm.checkPolicyDescription(recovered); err != nil {
+			return false, err
+		}
 		zm.log.Warn().Str("policy", name).Str("id", recovered.ID).
 			Msg("zone policy already exists (conflict); recovering it")
 		if err := setCachedPolicy(zm.store, site, name, storage.PolicyRecord{UnifiID: recovered.ID, Site: site, Mode: "zone"}); err != nil {
@@ -308,8 +311,8 @@ func (zm *ZoneManager) resolvePolicyID(site string, desired controller.ZonePolic
 		if candidate.Name != name {
 			continue
 		}
-		if candidate.Description != zm.cfg.Description {
-			return "", fmt.Errorf("policy %s exists with a different description", name)
+		if err := zm.checkPolicyDescription(candidate); err != nil {
+			return "", err
 		}
 		if err := setCachedPolicy(zm.store, site, name, storage.PolicyRecord{UnifiID: candidate.ID, Site: site, Mode: "zone"}); err != nil {
 			return "", fmt.Errorf("cache existing zone policy %s: %w", name, err)
@@ -330,6 +333,16 @@ func (zm *ZoneManager) resolvePolicyID(site string, desired controller.ZonePolic
 	zm.log.Warn().Str("policy", name).Str("id", renamed.ID).Str("current_name", renamed.Name).Str("site", site).
 		Msg("zone policy was renamed outside the bouncer; restoring its name")
 	return renamed.ID, nil
+}
+
+// checkPolicyDescription returns an error when p, which has the name of one of
+// the bouncer's policies but no record, does not carry the managed description.
+// Such a policy is someone else's and must not be changed.
+func (zm *ZoneManager) checkPolicyDescription(p controller.ZonePolicy) error {
+	if p.Description != zm.cfg.Description {
+		return fmt.Errorf("policy %s exists with a different description", p.Name)
+	}
+	return nil
 }
 
 // ownsRecordedPolicy reports whether p, the policy recorded as name, is still

@@ -65,7 +65,9 @@ func IsIPv6(value string) bool {
 	return ip.To4() == nil
 }
 
-// IsPrivate returns true if the IP/CIDR is RFC1918, loopback, link-local, or ULA.
+// IsPrivate returns true if the IP/CIDR is or overlaps a private, loopback,
+// link-local, multicast or otherwise reserved range, none of which can be the
+// source of internet traffic. Documentation ranges are not included.
 func IsPrivate(value string) bool {
 	var ip net.IP
 	var network *net.IPNet
@@ -94,7 +96,7 @@ func IsPrivate(value string) bool {
 	return false
 }
 
-// privateBlocks contains all RFC-private, loopback, link-local, and ULA ranges.
+// privateBlocks contains the ranges IsPrivate rejects.
 var privateBlocks = func() []*net.IPNet {
 	cidrs := []string{
 		// IPv4
@@ -104,6 +106,11 @@ var privateBlocks = func() []*net.IPNet {
 		"127.0.0.0/8",
 		"169.254.0.0/16",
 		"100.64.0.0/10", // CGNAT (RFC 6598)
+		"0.0.0.0/8",     // this network
+		"192.0.0.0/24",  // IETF protocol assignments (RFC 6890)
+		"198.18.0.0/15", // benchmarking (RFC 2544)
+		"224.0.0.0/4",   // multicast
+		"240.0.0.0/4",   // reserved and limited broadcast
 		// IPv4-mapped in IPv6
 		"::ffff:10.0.0.0/104",
 		"::ffff:172.16.0.0/108",
@@ -114,6 +121,8 @@ var privateBlocks = func() []*net.IPNet {
 		"fe80::/10", // link-local
 		"fc00::/7",  // ULA (fc00::/8 and fd00::/8)
 		"100::/64",  // discard-only (RFC 6666)
+		"::/128",    // unspecified
+		"ff00::/8",  // multicast
 	}
 	blocks := make([]*net.IPNet, 0, len(cidrs))
 	for _, cidr := range cidrs {

@@ -178,6 +178,9 @@ func (b *Bouncer) initStream() error {
 		return fmt.Errorf("init CrowdSec stream: %w", err)
 	}
 	client := b.streamBnc.APIClient.GetClient()
+	// The library's transport adds the API key to every request it sends, so a
+	// followed redirect would hand the key to whatever host it names.
+	client.CheckRedirect = lapihttp.RefuseRedirect
 	client.Transport = lapihttp.StreamAllDecisions(client.Transport)
 	return nil
 }
