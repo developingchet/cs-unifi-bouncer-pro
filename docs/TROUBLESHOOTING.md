@@ -69,6 +69,9 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro diagnose --lapi-auth
 - [External Blocklist Issues](#external-blocklist-issues)
   - [Blocklist bans not being applied](#blocklist-bans-not-being-applied)
   - [AbuseIPDB list is missing or has fewer bans than expected](#abuseipdb-list-is-missing-or-has-fewer-bans-than-expected)
+- [AbuseIPDB Reporting Issues](#abuseipdb-reporting-issues)
+  - [Nothing is reported to AbuseIPDB](#nothing-is-reported-to-abuseipdb)
+  - [An address was reported by mistake](#an-address-was-reported-by-mistake)
 - [Webhook Issues](#webhook-issues)
   - [Webhook not firing](#webhook-not-firing)
 - [Debug Procedure](#debug-procedure)
@@ -925,6 +928,35 @@ include filter because an unfiltered list can exceed the 250,000-entry cap.
 `ABUSEIPDB_URL` can point to a trusted mirror. Logs deliberately show only its
 scheme and host; they do not expose URL paths or query tokens. For feed
 settings and limits, see [AbuseIPDB Blocklist](CONFIGURATION.md#abuseipdb-blocklist).
+
+---
+
+## AbuseIPDB Reporting Issues
+
+### Nothing is reported to AbuseIPDB
+
+```bash
+docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status reports
+docker logs cs-unifi-bouncer-pro 2>&1 | grep AbuseIPDB
+```
+
+| `state` or log message | Meaning | Action |
+|------------------------|---------|--------|
+| `the running bouncer refused the request: AbuseIPDB reporting is not running` | Reporting is off, or its database could not be opened | Set `ABUSEIPDB_REPORT_ENABLED=true`; look for `AbuseIPDB reporting is off until the next start` in the log |
+| `active` with an empty queue | No new ban qualified. Bans from before reporting was turned on are not reported | Compare `crowdsec_unifi_abuseipdb_skipped_total` by `reason` with [what is reported](CONFIGURATION.md#what-is-reported); a test address in a private range is never reported |
+| `paused: quota_exhausted` | `ABUSEIPDB_REPORT_DAILY_LIMIT` is used up | Wait for 00:00 UTC, or raise `ABUSEIPDB_REPORT_MIN_DURATION` to spend the quota on longer bans |
+| `paused: rate_limited` | AbuseIPDB counts more reports than the bouncer sent | Lower the limit if another program uses the same key |
+| `paused: key_rejected` | AbuseIPDB refused the key | Check it with `diagnose`, then restart: a restart tries again at once |
+| `paused: api_unavailable` | AbuseIPDB cannot be reached; reports wait for up to 24 hours | Allow outbound HTTPS to `api.abuseipdb.com` |
+
+### An address was reported by mistake
+
+Run `unreport <IP>`, which deletes your account's reports about the address,
+and add the address to `ABUSEIPDB_REPORT_WHITELIST` or `BLOCK_WHITELIST` before
+the next restart. Reports about a reverse proxy or load balancer mean that the
+web server behind it logs the proxy's address: restore the visitor's address
+there (`real_ip` in nginx, `RemoteIPHeader` in Apache), or CrowdSec keeps
+banning the proxy as well.
 
 ---
 

@@ -51,7 +51,8 @@ locked. Run status inside the container to query its health server.`,
 	cmd.RunE = func(*cobra.Command, []string) error {
 		return showStatus(dataDir, "", 50, jsonOut)
 	}
-	cmd.AddCommand(statusBansCmd(&dataDir), statusIPCmd(&dataDir), statusHistoryCmd(&dataDir), statusSyncCmd(&dataDir))
+	cmd.AddCommand(statusBansCmd(&dataDir), statusIPCmd(&dataDir), statusHistoryCmd(&dataDir), statusSyncCmd(&dataDir),
+		statusReportsCmd(&dataDir))
 	return cmd
 }
 

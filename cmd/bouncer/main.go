@@ -37,6 +37,7 @@ func main() {
 		diagnoseCmd(),
 		banCmd(),
 		unbanCmd(),
+		unreportCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

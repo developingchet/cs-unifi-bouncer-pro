@@ -29,7 +29,10 @@ var listKeys = map[string]bool{
 	"blocklist_urls":              true,
 	"abuseipdb_country_include":   true,
 	"abuseipdb_country_exclude":   true,
-	"webhook_events":              true,
+
+	"abuseipdb_report_whitelist":        true,
+	"abuseipdb_report_scenario_exclude": true,
+	"webhook_events":                    true,
 }
 
 // unquoteValues removes a single layer of matching surrounding quotes from
@@ -83,11 +86,12 @@ func blankToDefaults(k *koanf.Koanf, defs map[string]interface{}) error {
 // default when blank: every duration and boolean, and the others whose empty
 // value would be accepted with a meaning nobody asks for. An empty
 // METRICS_ADDR listens on port 80, an empty DATA_DIR is the working directory,
-// and an empty DECISION_BURST_SIZE is a burst of 0.
+// an empty DECISION_BURST_SIZE is a burst of 0, and an empty
+// ABUSEIPDB_REPORT_DAILY_LIMIT is a limit of 0.
 func blankDefaultKeys() []string {
 	durationType := reflect.TypeOf(time.Duration(0))
 	t := reflect.TypeOf(Config{})
-	keys := []string{"metrics_addr", "data_dir", "decision_burst_size"}
+	keys := []string{"metrics_addr", "data_dir", "decision_burst_size", "abuseipdb_report_daily_limit"}
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if f.Type != durationType && f.Type.Kind() != reflect.Bool {
@@ -110,6 +114,7 @@ func (c *Config) sanitise() {
 	for _, list := range [][]string{
 		c.UnifiSites, c.UnifiSitesExclude, c.CrowdSecOrigins, c.BlockWhitelist, c.BlockScenarioExclude,
 		c.ZonePairs, c.CloudflareZonePairs, c.EgressZonePairs, c.BlocklistURLs, c.WebhookEvents,
+		c.AbuseIPDBReportWhitelist, c.AbuseIPDBReportScenarioExclude,
 	} {
 		for i, s := range list {
 			list[i] = stripEnvQuotes(s)
@@ -173,6 +178,7 @@ func defaults() map[string]interface{} {
 		"blocklist_min_prefix_v6":        decision.DefaultMinRangePrefixV6,
 		"blocklist_max_coverage":         decision.DefaultMaxFeedCoverage,
 		"abuseipdb_refresh_interval":     "6h",
+		"abuseipdb_report_daily_limit":   defaultReportDailyLimit,
 		"decision_rate_limit":            0,
 		"decision_burst_size":            1000,
 		"unifi_require_https":            true,
@@ -225,6 +231,7 @@ var fileSecretKeys = []string{
 	"unifi_password",
 	"unifi_api_key",
 	"crowdsec_lapi_key",
+	"abuseipdb_api_key",
 }
 
 // fileZonePairKeys may also be read from a file. Load runs again on SIGHUP, so

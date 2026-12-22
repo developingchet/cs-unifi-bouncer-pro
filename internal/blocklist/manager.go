@@ -112,6 +112,8 @@ type Manager struct {
 	lastSize     map[string]int
 	checkpoints  map[string]storage.Checkpoint
 	IPv6Disabled bool
+	// OnRefused is called when a feed answered but its content was refused.
+	OnRefused func(Refusal)
 
 	// minPrefixV4 and minPrefixV6 are the shortest prefix lengths accepted
 	// for a feed entry.
@@ -204,6 +206,7 @@ func (m *Manager) fetchAndApply(ctx context.Context) {
 					Msg("blocklist: feed applied without pruning")
 			} else {
 				m.log.Error().Err(err).Str("url", logger.SafeHost(feed.URL)).Msg("blocklist: fetch failed")
+				m.reportRefusal(feed, err)
 			}
 			m.keepClaims(feed, partial)
 			continue
@@ -305,7 +308,7 @@ func (m *Manager) fetchFeed(ctx context.Context, feed Feed) (result error) {
 		return fmt.Errorf("server returned %d", resp.StatusCode)
 	}
 	if resp.ContentLength > limit {
-		return fmt.Errorf("blocklist exceeds %d bytes", limit)
+		return refuse("blocklist exceeds %d bytes", limit)
 	}
 	body := &countingReader{r: io.LimitReader(resp.Body, limit+1)}
 
@@ -314,14 +317,14 @@ func (m *Manager) fetchFeed(ctx context.Context, feed Feed) (result error) {
 		return err
 	}
 	if body.n > limit {
-		return fmt.Errorf("blocklist exceeds %d bytes", limit)
+		return refuse("blocklist exceeds %d bytes", limit)
 	}
 	entries, seen := scan.entries, scan.seen
 	skipped, filtered, invalid := scan.skipped, scan.filtered, scan.invalid
 	if len(entries) == 0 && filtered == 0 {
 		// An error page or truncated response served with 200 must not
 		// count as "the feed now lists nothing".
-		return fmt.Errorf("no valid entries (%d lines skipped)", skipped)
+		return refuse("no valid entries (%d lines skipped)", skipped)
 	}
 	if len(entries) == 0 {
 		// Every entry was rejected by the country filter. That is far more

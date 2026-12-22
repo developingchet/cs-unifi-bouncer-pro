@@ -56,6 +56,9 @@ func (c *Config) validateFeeds() error {
 	if err := c.validateAbuseIPDB(); err != nil {
 		return err
 	}
+	if err := c.validateReporting(); err != nil {
+		return err
+	}
 	if c.WebhookURL != "" && !isHTTPURL(c.WebhookURL) {
 		return fmt.Errorf("WEBHOOK_URL must be an absolute http:// or https:// URL")
 	}

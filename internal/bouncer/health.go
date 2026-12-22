@@ -81,6 +81,10 @@ func (h *Health) EnableControl(actions *ManualActions, reconcileAllowed func() b
 	h.control.state.Store(&controlState{actions: actions, reconcileAllowed: reconcileAllowed})
 }
 
+// EnableReports lets the report endpoints act on reports. Call it before
+// EnableControl; without it they answer that reporting is off.
+func (h *Health) EnableReports(reports ReportActions) { h.control.reports.Store(&reports) }
+
 // MarkSynced makes /readyz check its dependencies instead of reporting
 // "starting". Register it with Bouncer.OnStartupSynced.
 func (h *Health) MarkDegraded(pending bool) { h.degraded.Store(pending) }

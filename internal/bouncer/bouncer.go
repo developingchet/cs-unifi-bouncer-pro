@@ -59,6 +59,9 @@ type Bouncer struct {
 	startupDurable  atomic.Bool
 	startupOnce     sync.Once
 	OnDegraded      func(bool)
+	// Reporter receives the decisions the LAPI lists, before any of them is
+	// filtered for the firewall. Set it before Run; nil reports nothing.
+	Reporter DecisionReporter
 }
 
 // OnStartupSynced registers fn to run once, after the first decision batch
@@ -236,6 +239,8 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan decisionBlock
 					return fmt.Errorf("begin startup snapshot: %w", err)
 				}
 			}
+			b.report(block.decisions.New, block.at, !durable)
+			b.reportEnded(block.decisions.Deleted, block.at)
 			complete := b.handleDecisionBlock(ctx, block.decisions, "stream", block.at)
 			if !complete {
 				// A persistence failure or shutdown can cut a block short. The callbacks

@@ -4,9 +4,9 @@ All configuration is provided through environment variables (or `_FILE` variants
 
 Write comments on lines of their own. Docker Compose strips a `# ...` behind a value, but `docker run --env-file` and systemd keep it as part of the value.
 
-A boolean or duration set to an empty value (`UNIFI_VERIFY_TLS=`) uses its default, as if it were not set. So do `METRICS_ADDR`, `DATA_DIR` and `DECISION_BURST_SIZE`.
+A boolean or duration set to an empty value (`UNIFI_VERIFY_TLS=`) uses its default, as if it were not set. So do `METRICS_ADDR`, `DATA_DIR`, `DECISION_BURST_SIZE` and `ABUSEIPDB_REPORT_DAILY_LIMIT`.
 
-`UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD` and `CROWDSEC_LAPI_KEY` support Docker secrets and Kubernetes secrets via the `_FILE` suffix: set the variable to the path of a file containing the secret, and the application reads and trims its contents at startup.
+`UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD`, `CROWDSEC_LAPI_KEY` and `ABUSEIPDB_API_KEY` support Docker secrets and Kubernetes secrets via the `_FILE` suffix: set the variable to the path of a file containing the secret, and the application reads and trims its contents at startup.
 
 ```bash
 # Direct value
@@ -45,6 +45,7 @@ External->Internal@192.168.1.10
 - [Ban History](#ban-history)
 - [External Blocklists](#external-blocklists)
 - [AbuseIPDB Blocklist](#abuseipdb-blocklist)
+- [AbuseIPDB Reporting](#abuseipdb-reporting)
 - [Webhook Notifications](#webhook-notifications)
 - [Operational](#operational)
 - [Removed and Renamed Settings](#removed-and-renamed-settings)
@@ -502,7 +503,7 @@ The database contains five bbolt buckets:
 | `events` | Ban audit trail ring buffer (see [Ban History](#ban-history)) |
 | `checkpoints` | Completed startup snapshot, stream pull, site write and feed success times, feed sizes and consecutive failures |
 
-The daemon holds an exclusive lock on `bouncer.db`. `status` works while it runs (see below), and `reconcile`, `ban` and `unban`, run inside its container, ask the running daemon to do the work through `HEALTH_ADDR`. `drain` always opens the file itself, so it needs the daemon stopped first.
+The daemon holds an exclusive lock on `bouncer.db`. `status` works while it runs (see below), and `reconcile`, `ban`, `unban` and `unreport`, run inside its container, ask the running daemon to do the work through `HEALTH_ADDR`. `drain` always opens the file itself, so it needs the daemon stopped first.
 
 ---
 
@@ -619,6 +620,62 @@ The feed shares the ban database, whitelist (`BLOCK_WHITELIST`) and outage handl
 
 ---
 
+## AbuseIPDB Reporting
+
+The bouncer can report the bans of your own CrowdSec installation to [AbuseIPDB](https://www.abuseipdb.com). It is off by default. Reports are public and carry your account's name, so read [what is reported](#what-is-reported) before you turn it on. It has nothing to do with [`ABUSEIPDB_LIST`](#abuseipdb-blocklist), which imports addresses; either works without the other.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ABUSEIPDB_REPORT_ENABLED` | `false` | Report bans to AbuseIPDB. |
+| `ABUSEIPDB_API_KEY` | — | AbuseIPDB API v2 key. Required for reporting, except with `DRY_RUN=true`. `_FILE` variant supported. |
+| `ABUSEIPDB_REPORT_DAILY_LIMIT` | `1000` | Most reports sent per day (00:00 to 24:00 UTC). A free account may send 1,000; set your plan's limit, or less if other programs use the same key. |
+| `ABUSEIPDB_REPORT_MIN_DURATION` | `0` | Report only decisions at least this long, for example `1h`. |
+| `ABUSEIPDB_REPORT_MANUAL` | `false` | Also report bans added with `cscli decisions add`. |
+| `ABUSEIPDB_REPORT_WHITELIST` | — | Comma-separated IPs and CIDRs that are never reported, in addition to `BLOCK_WHITELIST`. |
+| `ABUSEIPDB_REPORT_SCENARIO_EXCLUDE` | — | Comma-separated substrings of scenarios that are never reported, in any case, in addition to `BLOCK_SCENARIO_EXCLUDE`. |
+
+```bash
+ABUSEIPDB_REPORT_ENABLED=true
+ABUSEIPDB_API_KEY_FILE=/run/secrets/abuseipdb_api_key
+# Your own public addresses are never reported if they are listed here
+BLOCK_WHITELIST=203.0.113.10
+```
+
+`diagnose` checks the key. With `DRY_RUN=true` the bouncer logs `dry run: would report to AbuseIPDB` with the categories and the comment instead of sending anything, which shows what your scenarios would publish.
+
+### What is reported
+
+A report holds the address, one or more AbuseIPDB categories derived from the scenario name, the comment `CrowdSec detection | scenario: ssh-bf`, and the time the bouncer received the ban if that is more than a minute ago. No log lines, host names or addresses of yours are sent. With `ABUSEIPDB_REPORT_MANUAL=true`, a reason given with `cscli decisions add --reason` appears in the comment; the one `cscli` generates names your machine and is replaced by `manual decision`.
+
+These are never reported:
+
+- decisions from the community blocklist, from lists or from the console, and bans made with this bouncer's `ban` command or a [blocklist feed](#external-blocklists): they are not detections of yours
+- ranges, and remediations other than `ban`
+- private, reserved and transition addresses, `BLOCK_WHITELIST`, `ABUSEIPDB_REPORT_WHITELIST` and Cloudflare's proxy ranges
+- scenarios about traffic whose source address can be forged, which [AbuseIPDB's reporting policy](https://www.abuseipdb.com/reporting-policy) excludes: `scan-multi_ports`, `udp-flood` and `syn-flood`. Exclude your own scenarios that read firewall logs or UDP services with `ABUSEIPDB_REPORT_SCENARIO_EXCLUDE`
+- impossible-travel scenarios, which are about a user's sign-ins
+
+`CROWDSEC_ORIGINS`, `BLOCK_MIN_DURATION` and `BLOCK_DECISION_TYPES` affect blocking only.
+
+### When reports are sent
+
+The bans that exist when reporting is turned on are not reported, and neither are bans the settings excluded when they were made, if you relax those settings later. Later bans are reported, including those CrowdSec made while the bouncer was stopped, if they are still active when it starts. After more than 24 hours without the bouncer or with reporting off, the bans made meanwhile are not reported, because CrowdSec does not say when it made them.
+
+Reports wait in a queue in `DATA_DIR/abuseipdb.db` and are sent one at a time. An address is reported at most once in 24 hours. A report that has waited 24 hours is dropped, and so is one whose decision is deleted in CrowdSec before it was sent. Sending pauses until 00:00 UTC when the daily limit is used up, for as long as AbuseIPDB asks when it answers with a rate limit, for an hour when it rejects the key, and for up to 30 minutes at a time while it cannot be reached. Blocking never waits for reporting, and an unusable `abuseipdb.db` turns only reporting off.
+
+Deleting `abuseipdb.db` while the bouncer is stopped resets the quota count and the cooldowns, and the next start again begins with the bans it does not know.
+
+### Checking and withdrawing reports
+
+```bash
+docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status reports
+docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro unreport 203.0.113.42
+```
+
+`status reports` shows the queue, the quota, the last accepted report and the reason for a pause (`--json` for the raw answer). `unreport` withdraws a queued report and deletes every report your AbuseIPDB account made about the address, including those other programs sent with it. It does not lift the ban, and a decision made more than 24 hours after the last report about the address is reported again unless a whitelist covers it. Deleting a decision in CrowdSec does not delete a report that was already sent.
+
+---
+
 ## Webhook Notifications
 
 The bouncer can POST a JSON notification to a webhook URL when significant events occur.
@@ -639,6 +696,8 @@ The bouncer can POST a JSON notification to a webhook URL when significant event
 | `shard_create_failed` | A shard object could not be created on the controller, so the bans assigned to it are not enforced. Repeats at most once an hour per shard | `{"site", "family", "shard", "unsynced_ips", "consecutive_failures", "retry_in_seconds"}` |
 | `ban_entry_refused` | The controller refused a ban entry, which is left out of its shard for an hour and then offered again. Repeats at most once an hour per entry and site | `{"site", "family", "shard", "entry", "retry_in_seconds"}` |
 | `cloudflare_whitelist_sync_failed` | The initial, a periodic, or a SIGHUP-triggered Cloudflare whitelist sync failed. Repeats at most once an hour | `{"phase": "initial"}`, `{"phase": "refresh"}` or `{"phase": "reload"}` |
+| `feed_refused` | A blocklist feed answered, but its content was refused: too large, over `BLOCKLIST_MAX_COVERAGE`, or without a usable entry. The previous bans stay for up to `BAN_TTL`. A feed that cannot be reached does not fire it. Repeats at most once an hour per feed | `{"host", "source", "reason"}` |
+| `abuseipdb_reporting_paused` | Nothing is sent to AbuseIPDB because of `quota_exhausted`, `rate_limited`, `key_rejected` or `database_error`. An outage of AbuseIPDB does not fire it. Repeats at most once an hour per reason | `{"reason", "until"}`; no `until` for `database_error` |
 
 The events that repeat at most once an hour add `"suppressed": N` to `detail` when N more of them were held back since the previous one, so a persistent failure does not flood the receiver. When such an event is dropped or `WEBHOOK_URL` does not accept it, the next one about the same subject is sent without waiting for the hour and counts the lost one in `suppressed`. The controller's error text is in the bouncer's log, not in the payload.
 

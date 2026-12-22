@@ -156,6 +156,15 @@ type Config struct {
 	AbuseIPDBCountryExclude  []string      `koanf:"-" setting:"ABUSEIPDB_COUNTRY_EXCLUDE"`
 	AbuseIPDBRefreshInterval time.Duration `koanf:"abuseipdb_refresh_interval"`
 
+	// AbuseIPDB reporting of this CrowdSec installation's own bans
+	AbuseIPDBReportEnabled         bool          `koanf:"abuseipdb_report_enabled"`
+	AbuseIPDBAPIKey                string        `koanf:"abuseipdb_api_key"`
+	AbuseIPDBReportDailyLimit      int           `koanf:"abuseipdb_report_daily_limit"`
+	AbuseIPDBReportMinDuration     time.Duration `koanf:"abuseipdb_report_min_duration"`
+	AbuseIPDBReportManual          bool          `koanf:"abuseipdb_report_manual"`
+	AbuseIPDBReportWhitelist       []string      `koanf:"-" setting:"ABUSEIPDB_REPORT_WHITELIST"`
+	AbuseIPDBReportScenarioExclude []string      `koanf:"-" setting:"ABUSEIPDB_REPORT_SCENARIO_EXCLUDE"`
+
 	// Webhook notifications
 	WebhookURL    string   `koanf:"webhook_url"`
 	WebhookEvents []string `koanf:"-" setting:"WEBHOOK_EVENTS"`
@@ -215,6 +224,8 @@ func Load() (*Config, error) {
 	cfg.BlocklistURLs = splitCSV(k.String("blocklist_urls"))
 	cfg.AbuseIPDBCountryInclude = splitCountryCodes(k.String("abuseipdb_country_include"))
 	cfg.AbuseIPDBCountryExclude = splitCountryCodes(k.String("abuseipdb_country_exclude"))
+	cfg.AbuseIPDBReportWhitelist = splitCSV(k.String("abuseipdb_report_whitelist"))
+	cfg.AbuseIPDBReportScenarioExclude = splitCSV(k.String("abuseipdb_report_scenario_exclude"))
 	cfg.WebhookEvents = splitCSV(k.String("webhook_events"))
 
 	durationMap, err := parseScenarioDurationMap(k.String("block_scenario_duration_map"))

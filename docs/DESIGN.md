@@ -82,6 +82,7 @@ The main packages:
 | `internal/controller` | UniFi HTTP client: layout and version detection, login, classic, v2 and integration APIs |
 | `internal/storage` | bbolt store and the dry-run store |
 | `internal/blocklist`, `internal/feedhttp` | Plain-text and AbuseIPDB feed imports |
+| `internal/abuseipdb` | Reports of local detections: filter, queue, quota and API client |
 | `internal/whitelist` | Cloudflare ALLOW policies and their lists |
 | `internal/webhook`, `internal/metrics`, `internal/lapimetrics` | Notifications, Prometheus metrics, CrowdSec usage metrics |
 
@@ -459,13 +460,21 @@ The AbuseIPDB importer selects a report window and can include or exclude entrie
 
 Refreshes set claim expiry to `now + 2×interval`. A failed or partial fetch can extend existing claims for up to `BAN_TTL` after the last complete fetch; after that, claims absent from valid entries are allowed to expire. The firewall ban remains while any other feed or CrowdSec decision still claims the IP.
 
+### AbuseIPDB reporting
+
+`internal/abuseipdb.Reporter` receives every decision list the LAPI returns, from the stream and from the resync, before the firewall filter sees it. `Submit` keeps the decisions of the local installation that pass its own filter and hands them to one goroutine without waiting; if that goroutine is far behind, they are dropped and the next resync delivers them again.
+
+That goroutine alone writes `abuseipdb.db`, a bbolt file of its own, so reporting shares no lock or transaction with the ban database. It holds the queue (one report per address), the handled decisions by UUID, the 24-hour cooldowns, the day's quota and the current pause. The first list after a new database is created is a baseline: its decisions are marked as handled and not reported.
+
+A report is public and spends quota, so the order of writes prefers a lost report to a repeated one. Quota is charged and the entry leased for 5 minutes before the request; the outcome is written after it, and nothing further is sent until that write succeeds. The filters run a second time right before a report is sent, because the configuration may have changed since it was queued. The client follows no redirects, which would carry the API key to another host.
+
 ### Webhook notifications
 
 `internal/webhook.Notifier` posts a small JSON payload to `WEBHOOK_URL` when a named event fires. The notifier is a no-op when the URL is empty, in dry-run mode, or when the event is not in `WEBHOOK_EVENTS`. Events are queued (up to 64) and delivered in the background; HTTP errors are logged at `warn` level and never propagate to the caller.
 
-Events come from circuit breaker state changes (`OnCircuitBreakerOpen` / `OnCircuitBreakerClose` callbacks on `ManagerConfig`), shard create failures and refused ban entries (the `ShardEvents` callbacks on `ManagerConfig`), reconcile drift (a periodic reconcile with `added + removed >= 100`), the exit on a firewall mode change, and failed Cloudflare whitelist syncs. The payload is `{"event", "timestamp", "detail"}`; `detail` is omitted for the circuit breaker events. The callbacks are plain functions, so the `firewall` package has no import dependency on `webhook`.
+Events come from circuit breaker state changes (`OnCircuitBreakerOpen` / `OnCircuitBreakerClose` callbacks on `ManagerConfig`), shard create failures and refused ban entries (the `ShardEvents` callbacks on `ManagerConfig`), reconcile drift (a periodic reconcile with `added + removed >= 100`), the exit on a firewall mode change, failed Cloudflare whitelist syncs, feeds whose content was refused (`blocklist.Manager.OnRefused`) and pauses of AbuseIPDB reporting (`abuseipdb.Config.OnPause`). The payload is `{"event", "timestamp", "detail"}`; `detail` is omitted for the circuit breaker events. The callbacks are plain functions, so the `firewall` package has no import dependency on `webhook`.
 
-Shard create failures, refused entries and Cloudflare sync failures recur on every retry while the cause persists. `Notifier.FireLimited` sends each at most once an hour per subject (a shard, an entry, the sync) and counts the ones it held back in the next payload's `suppressed` field. An event that was dropped or not accepted by the endpoint reopens its subject, so the next one goes out at once and counts it. It remembers at most 1024 subjects; past that, an event about a new subject is dropped until older subjects expire. When the daemon exits on its own, as on a firewall mode change, it stops the notifier and waits for it to deliver the queued events before exiting.
+Shard create failures, refused entries, Cloudflare sync failures, refused feeds and reporting pauses recur on every retry while the cause persists. `Notifier.FireLimited` sends each at most once an hour per subject (a shard, an entry, the sync, a feed, a pause reason) and counts the ones it held back in the next payload's `suppressed` field. An event that was dropped or not accepted by the endpoint reopens its subject, so the next one goes out at once and counts it. It remembers at most 1024 subjects; past that, an event about a new subject is dropped until older subjects expire. When the daemon exits on its own, as on a firewall mode change, it stops the notifier and waits for it to deliver the queued events before exiting.
 
 ---
 
@@ -538,9 +547,17 @@ Metrics under the `crowdsec_unifi_` namespace are served at `/metrics` on `METRI
 | `crowdsec_unifi_zone_block_policies` | Gauge | `direction` (`inbound`, `egress`), `site` | Zone block policies the bouncer keeps on the controller |
 | `crowdsec_unifi_db_size_bytes` | Gauge | | bbolt database file size, updated by the janitor |
 | `crowdsec_unifi_cloudflare_whitelist_sync_errors_total` | Counter | | Failed Cloudflare whitelist syncs |
+| `crowdsec_unifi_abuseipdb_reports_total` | Counter | `result` (`accepted`, `duplicate`, `rate_limited`, `key_rejected`, `rejected`, `unavailable`, `not_sent`, `state_error`, `dry_run`) | Attempts to send a report; `state_error` counts failed writes to `abuseipdb.db` |
+| `crowdsec_unifi_abuseipdb_skipped_total` | Counter | `reason` | Local decisions and queued reports that were not reported, for example `cooldown`, `whitelisted`, `scenario_excluded`, `queue_full` or `expired` |
+| `crowdsec_unifi_abuseipdb_queue_size` | Gauge | | Reports waiting to be sent |
+| `crowdsec_unifi_abuseipdb_quota_remaining` | Gauge | | Reports left of `ABUSEIPDB_REPORT_DAILY_LIMIT` today (UTC) |
+| `crowdsec_unifi_abuseipdb_paused` | Gauge | | `1` while sending is paused |
+| `crowdsec_unifi_abuseipdb_last_success_timestamp_seconds` | Gauge | | Unix timestamp of the last accepted report |
 | `crowdsec_unifi_feed_entries` | Gauge | `source` | Entries the feed's last applied fetch listed, after the country filter and the range, private address and whitelist guards |
 | `crowdsec_unifi_feed_last_success_timestamp_seconds` | Gauge | `source` | Unix timestamp of the feed's last fetch applied in full. A fetch applied without pruning (invalid lines, or a sharp shrink) does not move it. Alert when it is older than a few refresh intervals |
 | `crowdsec_unifi_feed_fetch_errors_total` | Counter | `source` | Feed fetches that failed (unreachable, HTTP error, oversized, no valid entries, no entry passing the country filter), so the bans from the last good fetch were kept. Starts at 0 for every configured feed |
+
+The `crowdsec_unifi_abuseipdb_*` metrics exist only while `ABUSEIPDB_REPORT_ENABLED=true`.
 
 The `source` label of the feed metrics is the feed's claim source, `blocklist:sha256:<hash of the URL>` for a `BLOCKLIST_URLS` entry and `abuseipdb:sha256:<hash>` for the AbuseIPDB feed, never the URL, which may carry an access token. The `blocklist: feed configured` line logged at startup pairs each source with its host.
 
@@ -567,8 +584,9 @@ These HTTP endpoints run on `HEALTH_ADDR` (default `:8081`):
 - `GET /status/db` — a consistent copy of the ban database for the `status` command, which cannot open the file while the daemon holds its lock. It answers only requests from the same host that carry the token the daemon writes to `status.token` in `DATA_DIR`, and serves one copy at a time.
 - `GET /status/sync` — the firewall sync state as JSON, the same values the `dirty_shards`, `unsynced_ips`, `circuit_breaker_open` and `last_sync_timestamp_seconds` metrics hold: `startup_synced`, `dirty_shards`, `unsynced_ips` with `unsynced_by_site` (site, family, count), `circuit_breaker_open`, `last_sync` (RFC 3339, or `null` before the first complete sync) and `last_sync_age_seconds`. `status sync` prints it. The JSON response also includes `freshness` checkpoints.
 - `POST /control/ban`, `POST /control/unban`, `POST /control/reconcile` — the `ban`, `unban` and `reconcile` commands while the daemon runs. Ban and unban take a JSON body, `{"ip": "203.0.113.42", "duration": "1h"}` (`duration` is optional; empty or `0` means `BAN_TTL`, longer values are capped at it) and `{"ip": "203.0.113.42"}`; reconcile takes none. A ban passes the guards CrowdSec decisions do (private, loopback and link-local ranges, `BLOCK_WHITELIST`, ranges broader than /8 or /32) and is a `manual` claim in the ban-state manager, like any other source; bans and unbans are recorded in the history with origin `manual`, and are written to UniFi at once. The answer is JSON: the address, the number of sites, the expiry or whether a ban was lifted, and `sync_error` when the change is recorded but UniFi could not be updated yet (the next sync retries it). A reconcile answers `added`, `removed`, `elapsed_seconds` and `error` for a partial run; it is refused with 503 until the first CrowdSec batch has been applied, as the periodic reconcile is, and with 409 while another requested reconcile runs.
+- `GET /status/reports` and `POST /control/unreport` — the `status reports` and `unreport` commands. The first returns the queue size, quota, last success and pause; the second takes `{"ip": "203.0.113.42"}`, one address, and answers `withdrawn` and `deleted`. Both answer 404 while reporting is off.
 
-`/status/sync` and the control endpoints are guarded exactly like `/status/db`: same host and the `X-Status-Token` header from `status.token`, or 403. A request body is at most 4 KiB of `application/json` with no unknown fields; anything else is refused with 400 or 415. The endpoints answer 503 until the firewall infrastructure has loaded, and are not served in dry-run mode.
+`/status/sync`, `/status/reports` and the control endpoints are guarded exactly like `/status/db`: same host and the `X-Status-Token` header from `status.token`, or 403. A request body is at most 4 KiB of `application/json` with no unknown fields; anything else is refused with 400 or 415. The endpoints answer 503 until the firewall infrastructure has loaded, and are not served in dry-run mode.
 
 The Docker `HEALTHCHECK` (through the `healthcheck` subcommand) and the Kubernetes liveness and startup probes use `/healthz`; the Kubernetes readiness probe uses `/readyz`.
 
@@ -606,6 +624,7 @@ Tests run without external services: the UniFi controller is replaced by `httpte
 - **`internal/controller`**: layout and version detection, login backoff and rate limits, 401 re-authentication, wire formats of lists and policies
 - **`internal/bouncer`**: stream consumption, resync limits, the job handler, janitor, health endpoints and database snapshots
 - **`cmd/bouncer`**: upgrading a 1.x database, and upgrading again after a rollback to 1.x
+- **`internal/abuseipdb`**: report filters, categories, quota, cooldowns, pauses, restarts between the writes of a report, and the API client
 - **`internal/blocklist`**, **`internal/whitelist`**, **`internal/webhook`**, **`internal/lapimetrics`**, **`internal/storage`**, **`internal/logger`**: feed parsing and outage handling, Cloudflare list validation and policy order, webhook delivery, usage-metrics payloads, the event ring buffer, and redaction patterns
 
 The race detector (`go test -race ./...`) runs in CI for all packages.

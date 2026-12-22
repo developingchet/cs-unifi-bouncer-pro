@@ -25,6 +25,7 @@ It turns CrowdSec ban decisions into UniFi firewall objects, so malicious addres
 - **Sharded ban lists**: addresses are packed into groups or traffic matching lists of up to 10,000 entries, created and merged as the ban list grows and shrinks
 - **Persistent state**: bans live in an embedded bbolt database with expiry, survive restarts and are reconciled against the controller on start and periodically
 - **Several ban sources**: CrowdSec decisions, plain-text blocklist URLs, [borestad/blocklist-abuseipdb](https://github.com/borestad/blocklist-abuseipdb) lists with country filters, and manual `ban`/`unban` commands; an address stays banned while any source claims it
+- **AbuseIPDB reporting**: optionally reports the bans of your own CrowdSec installation, within a daily limit and with a command to withdraw a report
 - **Cloudflare whitelist**: optional ALLOW policies for Cloudflare's published ranges, kept ahead of the block policies
 - **Filtering**: origin, scenario, scope, private-address and whitelist filters, minimum durations and per-scenario duration overrides
 - **Observability**: Prometheus metrics, liveness and readiness endpoints, CrowdSec usage metrics, a ban history audit trail and webhook alerts
@@ -105,7 +106,7 @@ Every ban source records a claim on an address in the ban database; the address 
 
 All configuration is via environment variables. The most common settings are below; [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists every setting with its validation rules.
 
-`UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD` and `CROWDSEC_LAPI_KEY` also accept a `_FILE` variant pointing to a file containing the value, for Docker and Kubernetes secrets.
+`UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD`, `CROWDSEC_LAPI_KEY` and `ABUSEIPDB_API_KEY` also accept a `_FILE` variant pointing to a file containing the value, for Docker and Kubernetes secrets.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -124,8 +125,9 @@ All configuration is via environment variables. The most common settings are bel
 | `BAN_TTL` | `168h` | Maximum ban length |
 | `BLOCKLIST_URLS` | — | Plain-text IP/CIDR blocklists to import |
 | `ABUSEIPDB_LIST` | — | AbuseIPDB list window to import, e.g. `7d`; filter with `ABUSEIPDB_COUNTRY_INCLUDE`/`_EXCLUDE` |
+| `ABUSEIPDB_REPORT_ENABLED` | `false` | [Report your own bans](docs/CONFIGURATION.md#abuseipdb-reporting) to AbuseIPDB; needs `ABUSEIPDB_API_KEY` |
 | `CLOUDFLARE_WHITELIST_ENABLED` | `false` | Keep ALLOW policies for Cloudflare's ranges on `CLOUDFLARE_ZONE_PAIRS` |
-| `WEBHOOK_URL` | — | POST alerts on circuit breaker, reconcile drift, firewall mode change, shard failure and whitelist sync events |
+| `WEBHOOK_URL` | — | POST alerts on circuit breaker, reconcile drift, firewall mode change, shard failure, whitelist sync, refused feed and paused reporting events |
 | `DRY_RUN` | `false` | Read the controller and log intended changes without writing anything |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic` |
 
@@ -156,14 +158,16 @@ See [Firewall mode details](docs/CONFIGURATION.md#firewall-mode-details) for how
 | `status ip <IP-or-CIDR> [--json]` | Explain exact and covering bans, claim expiries, site placement and exact history |
 | `status bans`, `status history` | Inspect the full list or history from a consistent database snapshot |
 | `status sync` | Show the running daemon's dirty shards, bans not yet enforced, circuit breaker state and last complete sync (`--json` for the raw answer) |
+| `status reports` | Show the AbuseIPDB report queue, quota and pauses (`--json` for the raw answer) |
 | `reconcile --dry-run` | Preview address and policy changes per site as JSON using read-only listings |
 | `reconcile` | Reconcile UniFi against the ban database once, then exit |
 | `ban <IP>` | Ban an address on every configured site; `--duration` defaults to `24h`, `0` means `BAN_TTL` |
 | `unban <IP>` | Release every claim on an address and remove it from every configured site |
+| `unreport <IP>` | Withdraw a queued AbuseIPDB report and delete the ones your account made about an address |
 | `drain` | Remove every managed firewall object from UniFi; requires `--force` or `--dry-run` |
 | `version` | Print version, commit and build date |
 
-Inside the running container, `reconcile`, `ban` and `unban` use the daemon's control API. With the daemon stopped they open the database directly. A dry-run CLI refuses live ban and unban handoff. Use `reconcile --dry-run` before recovery or cleanup to check site selection and proposed removals. If a write is queued or partial, the CLI returns an error. Check `status sync` and `status ip` before assuming coverage.
+Inside the running container, `reconcile`, `ban`, `unban` and `unreport` use the daemon's control API. With the daemon stopped they open the database directly. A dry-run CLI refuses live ban and unban handoff. Use `reconcile --dry-run` before recovery or cleanup to check site selection and proposed removals. If a write is queued or partial, the CLI returns an error. Check `status sync` and `status ip` before assuming coverage.
 
 ```bash
 docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro ban 203.0.113.42 --duration 1h
@@ -202,7 +206,7 @@ zone_discovery[default]  PASS    3 zones found
 
 `diagnose` exits 1 when a check fails; `WARN` rows (an unreadable Network version, an unexpected LAPI status) do not fail it. `validate` prints the resolved values (`firewall_mode`, `zone_pairs`, `egress_zone_pairs`, with one row per site when a setting has [site prefixes](docs/CONFIGURATION.md#pairs-for-one-site), `cloudflare_zone_pairs` when the whitelist is on, `sites`, `ban_ttl`, `shard_capacity`, `cb_threshold`, `cb_reset_interval`, the URLs and listen addresses) and exits 1 on an invalid configuration.
 
-Inside the container, `status` and `status ip` query `/status/query` using the local status token. Full listings, history and reconciliation previews use `/status/db` for a consistent copy when the database is locked. With the daemon stopped, queries open the local database read-only. `status sync`, `ban`, `unban` and `reconcile` use `/status/sync` and `/control/*` on the same address, guarded by the same token (see [DESIGN.md](docs/DESIGN.md#health-endpoints)). `ban` applies the same guards as CrowdSec decisions: it refuses private, loopback and link-local addresses, anything covered by `BLOCK_WHITELIST`, and ranges broader than /8 (IPv4) or /32 (IPv6). `drain` deletes the policies or rules first, then the shard objects and their database records, and finally the Cloudflare whitelist policies and lists.
+Inside the container, `status` and `status ip` query `/status/query` using the local status token. Full listings, history and reconciliation previews use `/status/db` for a consistent copy when the database is locked. With the daemon stopped, queries open the local database read-only. `status sync`, `status reports`, `ban`, `unban`, `unreport` and `reconcile` use `/status/sync` and `/control/*` on the same address, guarded by the same token (see [DESIGN.md](docs/DESIGN.md#health-endpoints)). `ban` applies the same guards as CrowdSec decisions: it refuses private, loopback and link-local addresses, anything covered by `BLOCK_WHITELIST`, and ranges broader than /8 (IPv4) or /32 (IPv6). `drain` deletes the policies or rules first, then the shard objects and their database records, and finally the Cloudflare whitelist policies and lists.
 
 ---
 

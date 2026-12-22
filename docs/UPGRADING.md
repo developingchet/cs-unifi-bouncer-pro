@@ -9,6 +9,44 @@
 - The LAPI stream uses the bouncer's own HTTP client instead of the CrowdSec Go library, with the same settings as its other LAPI requests. It therefore honours `HTTP_PROXY` and `HTTPS_PROXY`; add the LAPI host to `NO_PROXY` if the proxy cannot reach it. A certificate from `CROWDSEC_LAPI_CA_CERT` is trusted in addition to the system's CAs. A failed request logs the HTTP status, not the LAPI's error text.
 - `DECISION_RATE_LIMIT` and `DECISION_BURST_SIZE` are deprecated and will be removed in 3.0. They still work; remove them, since bans reach the controller in batches either way.
 - The time of the last stream response in the database can be up to 10 minutes old after a crash. The metric and the live status are exact.
+- The bouncer can report your own CrowdSec bans to AbuseIPDB. It is off until you set `ABUSEIPDB_REPORT_ENABLED=true`; see [AbuseIPDB Reporting](CONFIGURATION.md#abuseipdb-reporting). It replaces `cs-abuseipdb-bouncer`: see [Moving from cs-abuseipdb-bouncer](#moving-from-cs-abuseipdb-bouncer).
+- Two webhook events are new, `feed_refused` and `abuseipdb_reporting_paused`. With `WEBHOOK_EVENTS` empty they are sent as well; list the events you want to leave them out.
+
+## Moving from cs-abuseipdb-bouncer
+
+The reporting of `cs-abuseipdb-bouncer` is part of this bouncer, which already reads the same decisions. Its database is not imported.
+
+1. Set the new settings, with `DRY_RUN=true` on a test instance first if you want to see what would be reported.
+2. Stop and remove the `cs-abuseipdb-bouncer` container. Two reporters with one key would each spend quota on the same address.
+3. Start this bouncer with `ABUSEIPDB_REPORT_ENABLED=true`. Bans that exist at that moment are taken as already reported.
+4. Delete the old LAPI key with `cscli bouncers delete`, and the old data volume.
+
+| `cs-abuseipdb-bouncer` | Here |
+|------------------------|------|
+| `ABUSEIPDB_API_KEY` | `ABUSEIPDB_API_KEY`, also as `_FILE` |
+| `ABUSEIPDB_DAILY_LIMIT` | `ABUSEIPDB_REPORT_DAILY_LIMIT` |
+| `ABUSEIPDB_MIN_DURATION` | `ABUSEIPDB_REPORT_MIN_DURATION`; a duration with a unit, `1h` instead of `3600` |
+| `IP_WHITELIST` | `ABUSEIPDB_REPORT_WHITELIST`; `BLOCK_WHITELIST` applies as well |
+| `COOLDOWN_DURATION` | None; an address is reported at most once in 24 hours |
+| `REPORT_DECISION_TYPES` | None; only bans are reported |
+| `ABUSEIPDB_PRECHECK` | None |
+| `CROWDSEC_LAPI_TLS_CERT_PATH`, `CROWDSEC_LAPI_TLS_KEY_PATH` | None; the LAPI is used with a key |
+
+Three things differ:
+
+- Bans added with `cscli decisions add` are reported only with `ABUSEIPDB_REPORT_MANUAL=true`.
+- `scan-multi_ports`, UDP flood and SYN flood scenarios are never reported, because AbuseIPDB does not accept reports about traffic whose source address can be forged.
+- Metrics have other names:
+
+| `cs-abuseipdb-bouncer` | Here |
+|------------------------|------|
+| `cs_abuseipdb_reports_sent_total` | `crowdsec_unifi_abuseipdb_reports_total{result="accepted"}` |
+| `cs_abuseipdb_decisions_skipped_total` | `crowdsec_unifi_abuseipdb_skipped_total` |
+| `cs_abuseipdb_api_errors_total` | `crowdsec_unifi_abuseipdb_reports_total` with `result` `rate_limited`, `key_rejected`, `rejected` or `unavailable` |
+| `cs_abuseipdb_quota_remaining` | `crowdsec_unifi_abuseipdb_quota_remaining` |
+| `cs_abuseipdb_retry_queue_size` | `crowdsec_unifi_abuseipdb_queue_size` |
+| `cs_abuseipdb_last_report_success_timestamp_seconds` | `crowdsec_unifi_abuseipdb_last_success_timestamp_seconds` |
+| `cs_abuseipdb_last_lapi_pull_timestamp_seconds` | `crowdsec_unifi_stream_pull_timestamp_seconds` |
 
 ## From 2.5 to 2.6
 

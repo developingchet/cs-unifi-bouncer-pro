@@ -49,6 +49,9 @@ spec:
               value: /run/secrets/cs-unifi-bouncer-pro/UNIFI_PASSWORD
             - name: CROWDSEC_LAPI_KEY_FILE
               value: /run/secrets/cs-unifi-bouncer-pro/CROWDSEC_LAPI_KEY
+            # For ABUSEIPDB_REPORT_ENABLED, add the key to the Secret and here:
+            # - name: ABUSEIPDB_API_KEY_FILE
+            #   value: /run/secrets/cs-unifi-bouncer-pro/ABUSEIPDB_API_KEY
           # Non-secret settings. Add further settings to the ConfigMap in
           # secret.example.yaml.
           envFrom:

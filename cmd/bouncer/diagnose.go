@@ -72,6 +72,9 @@ No API calls are made — safe to run in CI without network access.`,
 				fmt.Fprintf(w, "metrics_addr\t(disabled)\n")
 			}
 			fmt.Fprintf(w, "health_addr\t%s\n", cfg.HealthAddr)
+			if cfg.AbuseIPDBReportEnabled {
+				fmt.Fprintf(w, "abuseipdb_reporting\tup to %d reports a day\n", cfg.AbuseIPDBReportDailyLimit)
+			}
 			_ = w.Flush()
 
 			for _, warn := range cfg.DeprecationWarnings {
@@ -112,6 +115,9 @@ func diagnoseCmd() *cobra.Command {
      an authenticated decision query that also checks CROWDSEC_LAPI_KEY)
   3. Probe UniFi controller reachability, and if zone mode: discover and list zones
 
+With ABUSEIPDB_REPORT_ENABLED=true it also asks AbuseIPDB whether it accepts
+ABUSEIPDB_API_KEY, which spends one of the account's daily checks, not a report.
+
 CrowdSec records every address that authenticates with a bouncer key as a
 separate "<bouncer>@<ip>" entry, which only a removal of the parent key
 deletes. Run --lapi-auth from the bouncer's own address, for example
@@ -141,6 +147,16 @@ Exits 0 when all checks pass, 1 if any check fails.`,
 		lapiCheck := probeLAPI(ctx, cfg, lapiAuth)
 		checks = append(checks, lapiCheck)
 		allPass = allPass && lapiCheck.status != "FAIL"
+
+		if cfg.AbuseIPDBReportEnabled {
+			rc, err := reporterConfig(cfg)
+			if err != nil {
+				return err
+			}
+			reportCheck := probeAbuseIPDB(ctx, rc)
+			checks = append(checks, reportCheck)
+			allPass = allPass && reportCheck.status != "FAIL"
+		}
 
 		ctrl, ctrlErr := controller.NewClient(ctx, controllerConfig(cfg), zerolog.Nop())
 		if ctrlErr != nil {
