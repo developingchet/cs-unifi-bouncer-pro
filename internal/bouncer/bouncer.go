@@ -45,6 +45,8 @@ type Bouncer struct {
 	// resyncEmpty is set when the last resync found no active decision while
 	// claims were held. Only the resync goroutine touches it.
 	resyncEmpty bool
+	// answerLost holds a token after a stream answer that arrived in part.
+	answerLost chan struct{}
 	// resyncDeleted tracks stream deletions that race with a resync.
 	resyncDeleted resyncDeletions
 	// shortOverrides keeps the resync from repeating bans that have served
@@ -101,7 +103,8 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 		log:       log,
 		recorder:  recorder,
 
-		lapiHTTP: lapiClient,
+		lapiHTTP:   lapiClient,
+		answerLost: make(chan struct{}, 1),
 	}
 	b.handler = makeJobHandler(store, claims, cfg, recorder, log, &b.resyncDeleted)
 	if cfg.DecisionRateLimit > 0 {

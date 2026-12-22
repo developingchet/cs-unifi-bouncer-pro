@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,5 +228,62 @@ func TestResync_DeletionsDoNotOutliveTheResync(t *testing.T) {
 	}
 	if len(*jobs) != 2 {
 		t.Fatalf("jobs = %+v, want bans for ids 1 and 2", *jobs)
+	}
+}
+
+// The LAPI counts a stream answer as delivered even when the connection broke
+// off, so the ban it held only arrives with a full list.
+func TestCutOffStreamAnswerIsFollowedByResync(t *testing.T) {
+	old := lostAnswerDelay
+	lostAnswerDelay = 10 * time.Millisecond
+	t.Cleanup(func() { lostAnswerDelay = old })
+
+	var polls, lists atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/decisions" && lists.Add(1) == 1:
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/v1/decisions":
+			_, _ = w.Write([]byte(resyncDecisions))
+		case polls.Add(1) == 2:
+			_, _ = w.Write([]byte(`{"new":[{"id":2,"value":"203.0.113.2"`))
+		default:
+			_, _ = w.Write([]byte(`{"new":null,"deleted":null}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	b := newTestBouncer(t, &config.Config{
+		UnifiSites: []string{"default"}, BanTTL: time.Hour, CrowdSecLAPIURL: srv.URL, CrowdSecLAPIKey: "test-key",
+		CrowdSecPollInterval: 5 * time.Millisecond, CrowdSecResyncInterval: time.Hour,
+	})
+	banned := make(chan string, 10)
+	b.handler = func(_ context.Context, jobs []SyncJob) []error {
+		for _, job := range jobs {
+			banned <- job.IP
+		}
+		return make([]error, len(jobs))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	blocks := make(chan decisionBlock)
+	var running sync.WaitGroup
+	running.Go(func() { _ = b.pollStream(ctx, blocks) })
+	running.Go(func() { b.runPeriodicResync(ctx) })
+	t.Cleanup(func() { cancel(); running.Wait() })
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case <-blocks:
+		case ip := <-banned:
+			if ip != "203.0.113.1" && ip != "203.0.113.2" {
+				t.Fatalf("banned %s, want an address of the list", ip)
+			}
+			if got := lists.Load(); got != 2 {
+				t.Errorf("%d list requests, want a failed one and its repeat", got)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the lost ban was never recovered")
+		}
 	}
 }

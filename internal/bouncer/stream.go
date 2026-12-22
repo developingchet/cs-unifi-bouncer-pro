@@ -2,6 +2,7 @@ package bouncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,6 +25,10 @@ const (
 	streamPollTimeout    = 2 * time.Minute
 	streamStartupTimeout = 10 * time.Minute
 )
+
+// errAnswerLost marks a stream answer that arrived in part. The LAPI may count
+// it as delivered, and then never repeats the changes it held.
+var errAnswerLost = errors.New("incomplete LAPI answer")
 
 // decisionBlock is one response of the decision stream. The remaining
 // durations in it count from at, when the LAPI answered. A block can wait for
@@ -52,6 +57,12 @@ func (b *Bouncer) pollStream(ctx context.Context, blocks chan<- decisionBlock) e
 			next = time.After(streamRetryDelay)
 		case err != nil:
 			b.log.Error().Err(err).Msg("LAPI stream request failed, retrying at the next poll")
+			if errors.Is(err, errAnswerLost) {
+				select {
+				case b.answerLost <- struct{}{}:
+				default:
+				}
+			}
 		default:
 			select {
 			case <-ctx.Done():
@@ -85,7 +96,7 @@ func (b *Bouncer) requestStream(ctx context.Context, startup bool) (decisionBloc
 	defer body.Close()
 	decisions, err := decodeStream(body, streamLimits)
 	if err != nil {
-		return decisionBlock{}, err
+		return decisionBlock{}, fmt.Errorf("%w: %w", errAnswerLost, err)
 	}
 	return decisionBlock{decisions: decisions, at: answered}, nil
 }
