@@ -37,7 +37,7 @@ The Docker image is hardened by default:
 - **Distroless base** (`gcr.io/distroless/static-debian12`) — no shell, no package manager, no OS utilities
 - **Non-root user** — runs as UID 65532 (`nonroot`)
 - **Dropped capabilities** — `cap_drop: ALL` in `docker-compose.yml`
-- **Read-only filesystem** — `read_only: true` in `docker-compose.yml`; only `/tmp` and the data volume are writable
+- **Read-only filesystem** — `read_only: true` in `docker-compose.yml`; only `/tmp` (a 10 MB `noexec,nosuid` tmpfs) and the data volume are writable
 - **Seccomp profile** — `security/seccomp-unifi.json` restricts the bouncer to the exact syscalls required; all others return `EPERM`
 - **No new privileges** — `no-new-privileges:true` prevents privilege escalation via setuid binaries
 
@@ -204,14 +204,15 @@ If the profile needs updating after a Go version bump or new dependency:
 
 ## Supply Chain Integrity
 
-Every release tag triggers a GitHub Actions workflow that:
+Every release tag triggers `.github/workflows/release.yml`, which:
 
-1. Builds multi-arch Docker images (`amd64`, `arm64`, `arm/v7`)
-2. Runs **Trivy** vulnerability scanning — blocks on `HIGH`/`CRITICAL` unfixed CVEs
-3. Signs the image with **Cosign** keyless OIDC (no long-lived signing key)
-4. Generates a **CycloneDX SBOM** and attaches it as an OCI attestation
-5. Publishes binaries via a **manual binary build matrix** with checksums
-6. Signs `checksums.txt` with **Cosign** keyless OIDC; it covers every binary and the SBOM
+1. Fails unless the tagged commit is on `main`, and builds without restoring the Go or Docker build caches, so nothing an earlier workflow run cached can reach a release
+2. Builds one multi-arch image (`amd64`, `arm64`, `arm/v7`) and pushes it to Docker Hub and GHCR under the same digest
+3. Scans the `amd64` image with **Trivy** before the push and every platform of the pushed digest before the version tags exist; a `HIGH` or `CRITICAL` CVE that has a fix stops the release
+4. Signs the image with **Cosign** keyless OIDC (no long-lived signing key)
+5. Generates a **CycloneDX SBOM**, attaches it to the image as an attestation and publishes it with the release
+6. Records **SLSA build provenance** for the image and the binaries
+7. Publishes the binaries with a `checksums.txt` that covers every binary and the SBOM, signed with **Cosign** keyless OIDC
 
 Every pull request and push to `main`, plus a weekly scheduled run, also:
 
@@ -231,9 +232,16 @@ cosign verify developingchet/cs-unifi-bouncer-pro:2.6.0 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
-# Download and verify SBOM
-cosign download attestation developingchet/cs-unifi-bouncer-pro:2.6.0 \
+# Verify the SBOM attestation and print the SBOM
+cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.6.0 \
+  --type cyclonedx \
+  --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
   | jq -r '.payload | @base64d | fromjson | .predicate'
+
+# Verify the build provenance (GitHub CLI)
+gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:2.6.0 \
+  --repo developingchet/cs-unifi-bouncer-pro
 ```
 
 Releases also publish the same image, with its signature and attestations, to
@@ -247,6 +255,10 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 sha256sum --ignore-missing -c checksums.txt
+
+# Build provenance of one binary (GitHub CLI)
+gh attestation verify cs-unifi-bouncer-pro-linux-amd64 \
+  --repo developingchet/cs-unifi-bouncer-pro
 ```
 
 ## Vulnerability Scope
@@ -267,7 +279,7 @@ sha256sum --ignore-missing -c checksums.txt
 
 ## Dependency Updates
 
-Dependabot keeps the Go modules, the CI tools in `.github/tools`, the Socket CLI, GitHub Actions and the Dockerfile base images up to date. Every action is pinned to a commit SHA. CVE patches in indirect dependencies are addressed on a best-effort basis as they appear in govulncheck and Trivy scans.
+Dependabot keeps the Go modules, the CI tools in `.github/tools`, the Socket CLI, GitHub Actions and the Dockerfile base images up to date. Every action is pinned to a commit SHA, with its version in a comment beside it. Go modules are pinned by version in `go.mod` and by hash in `go.sum`. CVE patches in indirect dependencies are addressed on a best-effort basis as they appear in govulncheck and Trivy scans.
 
 ### Dependency alerts
 

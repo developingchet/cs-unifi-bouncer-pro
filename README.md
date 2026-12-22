@@ -253,7 +253,7 @@ In legacy mode (no site resolved to zone mode), SIGHUP logs `SIGHUP: ZoneManager
 - Custom seccomp profile (`security/seccomp-unifi.json`) — only listed syscalls are allowed; all others return `EPERM`
 - Secrets are masked in log output and can be read from files (`_FILE` variants)
 - Cosign keyless image signing (OIDC) + CycloneDX SBOM on every release
-- Trivy CVE scanning blocks releases on HIGH/CRITICAL unfixed vulnerabilities
+- Trivy CVE scanning blocks releases on HIGH/CRITICAL vulnerabilities that have a fix
 
 For the vulnerability disclosure policy and image verification, see [SECURITY.md](SECURITY.md).
 
@@ -277,12 +277,10 @@ Besides Docker Compose, the repository ships:
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture decisions and internals |
 | [docs/UPGRADING.md](docs/UPGRADING.md) | Upgrading between major versions and to UniFi Network 11 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common issues and solutions |
-| [docs/REFERENCES.md](docs/REFERENCES.md) | External specifications and links |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
 | [AGENTS.md](AGENTS.md) | Guide for coding agents working in this repository |
 | [SUPPORT.md](SUPPORT.md) | Where to ask usage questions and report problems |
-| [SECURITY.md](SECURITY.md) | Vulnerability disclosure policy |
-| [COMPLIANCE.md](COMPLIANCE.md) | Security posture and supply-chain controls |
+| [SECURITY.md](SECURITY.md) | Vulnerability disclosure policy, container hardening and release verification |
 
 ---
 
@@ -297,6 +295,12 @@ A roll back is more than an image swap. Back up `/data/bouncer.db` before an upg
 ## Support
 
 For usage questions and setup help, see [SUPPORT.md](SUPPORT.md) or open a Question / Support issue. Report bugs through the issue forms and vulnerabilities privately as described in [SECURITY.md](SECURITY.md). [CONTRIBUTING.md](CONTRIBUTING.md) covers development, and [AGENTS.md](AGENTS.md) is the guide for coding agents.
+
+---
+
+## Prior art
+
+[Teifun2/cs-unifi-bouncer](https://github.com/Teifun2/cs-unifi-bouncer), an earlier CrowdSec bouncer for UniFi controllers that manages legacy firewall groups and rules, was the starting point of this project. cs-unifi-bouncer-pro has since been rebuilt around a ban database, sharded groups and zone-based policies; see [docs/DESIGN.md](docs/DESIGN.md) for how it works today.
 
 ---
 
