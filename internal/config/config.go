@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -38,10 +37,7 @@ type Config struct {
 	FirewallMode              string        `koanf:"firewall_mode"`
 	FirewallBlockAction       string        `koanf:"firewall_block_action"`
 	FirewallEnableIPv6        bool          `koanf:"firewall_enable_ipv6"`
-	UnifiDialIPv6             bool          `koanf:"unifi_dial_ipv6"`         // controller client IPv6 dialing; ENABLE_IPV6 is the deprecated name
-	FirewallGroupCapacity     int           `koanf:"firewall_group_capacity"` // deprecated shard limit names; see ShardCapacities
-	FirewallGroupCapacityV4   int           `koanf:"firewall_group_capacity_v4"`
-	FirewallGroupCapacityV6   int           `koanf:"firewall_group_capacity_v6"`
+	UnifiDialIPv6             bool          `koanf:"unifi_dial_ipv6"` // controller client IPv6 dialing
 	FirewallAPIShardDelay     time.Duration `koanf:"firewall_api_shard_delay"`
 	FirewallLogDrops          bool          `koanf:"firewall_log_drops"`
 	FirewallConnectionStates  string        `koanf:"firewall_connection_states"`
@@ -111,8 +107,6 @@ type Config struct {
 	BlockScenarioDurationMap map[string]time.Duration `koanf:"-" setting:"BLOCK_SCENARIO_DURATION_MAP"`
 
 	// Decision Rate Limiting
-	DecisionRateLimit int `koanf:"decision_rate_limit"` // decisions/second, 0 = unlimited
-	DecisionBurstSize int `koanf:"decision_burst_size"`
 
 	// Session Management
 	SessionReauthMinGap  time.Duration `koanf:"session_reauth_min_gap"`
@@ -176,8 +170,9 @@ type Config struct {
 
 // Load reads configuration from environment variables, applying _FILE secret injection.
 func Load() (*Config, error) {
-	if _, misspelled := os.LookupEnv("CLOUDFLARE_ZWHITELIST_ENABLED"); misspelled {
-		return nil, fmt.Errorf("unknown CLOUDFLARE_ZWHITELIST_ENABLED; use CLOUDFLARE_WHITELIST_ENABLED")
+	warnings, err := checkRemovedSettings()
+	if err != nil {
+		return nil, err
 	}
 	// Use "." as delimiter so that env vars with "_" in their names are
 	// treated as flat keys, not nested paths. E.g. UNIFI_URL → "unifi_url"
@@ -239,32 +234,7 @@ func Load() (*Config, error) {
 	}
 
 	cfg.sanitise()
-	if err := cfg.applySettingAliases(k); err != nil {
-		return nil, err
-	}
-
-	// Deprecation alias: FIREWALL_BATCH_WINDOW → SYNC_INTERVAL.
-	// If the user set the old variable but not the new one, migrate the value.
-	// SYNC_INTERVAL is looked up in the environment: koanf holds its default.
-	if bw := strings.TrimSpace(k.String("firewall_batch_window")); bw != "" && strings.TrimSpace(os.Getenv("SYNC_INTERVAL")) == "" {
-		d, parseErr := time.ParseDuration(bw)
-		if parseErr != nil {
-			return nil, fmt.Errorf("FIREWALL_BATCH_WINDOW (deprecated; use SYNC_INTERVAL) must be a duration such as 30s; got %q", bw)
-		}
-		cfg.SyncInterval = d
-		cfg.DeprecationWarnings = append(cfg.DeprecationWarnings,
-			"FIREWALL_BATCH_WINDOW is deprecated; use SYNC_INTERVAL instead")
-	}
-	if os.Getenv("FIREWALL_FLUSH_CONCURRENCY") != "" {
-		cfg.DeprecationWarnings = append(cfg.DeprecationWarnings,
-			"FIREWALL_FLUSH_CONCURRENCY has no effect: shards are written one at a time; remove it")
-	}
-
-	if cfg.DecisionRateLimit > 0 {
-		cfg.DeprecationWarnings = append(cfg.DeprecationWarnings,
-			"DECISION_RATE_LIMIT and DECISION_BURST_SIZE are deprecated and will be removed in 3.0: bans are written to the controller in batches, so pacing decisions only delays them")
-	}
-
+	cfg.DeprecationWarnings = warnings
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

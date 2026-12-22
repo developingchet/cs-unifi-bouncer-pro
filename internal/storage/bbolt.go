@@ -258,7 +258,11 @@ func (s *bboltStore) DeleteGroup(name string) error {
 func (s *bboltStore) ListGroups() (map[string]GroupRecord, error) {
 	result := make(map[string]GroupRecord)
 	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(bucketGroups)).ForEach(func(k, v []byte) error {
+		b := tx.Bucket([]byte(bucketGroups))
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
 			var rec GroupRecord
 			if err := msgpack.Unmarshal(v, &rec); err != nil {
 				return err
@@ -311,7 +315,11 @@ func (s *bboltStore) DeletePolicy(name string) error {
 func (s *bboltStore) ListPolicies() (map[string]PolicyRecord, error) {
 	result := make(map[string]PolicyRecord)
 	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(bucketPolicies)).ForEach(func(k, v []byte) error {
+		b := tx.Bucket([]byte(bucketPolicies))
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
 			var rec PolicyRecord
 			if err := msgpack.Unmarshal(v, &rec); err != nil {
 				return err

@@ -1,5 +1,24 @@
 # Upgrading
 
+## From 2.x to 3.0
+
+3.0 removes the code that reads data and settings of older releases.
+
+- **Coming from 1.x**: start the latest 2.x release once before 3.0. 2.x converts the database when it opens it; 3.0 refuses an unconverted one with `the database holds data written by 1.x; start the latest 2.x release once to convert it` and changes nothing.
+- **Renamed settings** stop startup under their old names. Run `validate` with 3.0 before you deploy it:
+
+  | Old name | New name |
+  |----------|----------|
+  | `FIREWALL_GROUP_CAPACITY` | `SHARD_LIMIT` |
+  | `FIREWALL_GROUP_CAPACITY_V4` | `SHARD_LIMIT_V4` |
+  | `FIREWALL_GROUP_CAPACITY_V6` | `SHARD_LIMIT_V6` |
+  | `ENABLE_IPV6` | `UNIFI_DIAL_IPV6` |
+  | `FIREWALL_BATCH_WINDOW` | `SYNC_INTERVAL` |
+
+  `SHARD_LIMIT` caps the per-family limits, which `FIREWALL_GROUP_CAPACITY` did not. If one of them is larger, set `SHARD_LIMIT` to the larger value and both per-family limits.
+- **Removed settings**: `DECISION_RATE_LIMIT`, `DECISION_BURST_SIZE`, `FIREWALL_FLUSH_CONCURRENCY` and `BLOCKLIST_NAME_PREFIX` have no effect and log a warning. Bans are written to the controller in batches, with or without the rate limit.
+- **Rolling back** to 2.x needs no restore: the database format is unchanged.
+
 ## From 2.6 to 2.7
 
 - A feed that covers more than 25% of the IPv4 address space is refused and its previous bans stay. If you import a list of very large countries, raise `BLOCKLIST_MAX_COVERAGE`; the refused fetch logs the share the feed covers.

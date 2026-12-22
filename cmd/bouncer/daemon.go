@@ -207,9 +207,6 @@ func serveDaemon(parent context.Context, signals chan os.Signal) error {
 	// reconciling earlier would strip every enforced ban from the controller.
 	bnc.OnDegraded = health.MarkDegraded
 	bnc.OnStartupSynced(health.MarkSynced)
-	if !cfg.DryRun {
-		bnc.OnStartupSynced(retireLegacyClaims(claims, log))
-	}
 	opened := make(chan struct{})
 	gateDone = gateReconciles(ctx, bnc.OnStartupSynced, fallbackCount, startupReconcileFallback, func() {
 		reconcilesOpen.Store(true)

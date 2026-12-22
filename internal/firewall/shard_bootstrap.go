@@ -143,7 +143,7 @@ func (sm *ShardManager) listAPIShardObjects(ctx context.Context) (apiShardObject
 
 // collectCachedCandidates gathers this site and family's cached group names,
 // the indices already known from their records, and the names those indices
-// render to. Records are keyed by site (see MigrateCacheKeys).
+// render to. Records are keyed by site.
 func (sm *ShardManager) collectCachedCandidates(allGroups map[string]storage.GroupRecord) (
 	candidates map[string]struct{}, indices map[int]struct{}, known map[string]struct{}) {
 	candidates = make(map[string]struct{})

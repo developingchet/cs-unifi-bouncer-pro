@@ -4,7 +4,7 @@ All configuration is provided through environment variables (or `_FILE` variants
 
 Write comments on lines of their own. Docker Compose strips a `# ...` behind a value, but `docker run --env-file` and systemd keep it as part of the value.
 
-A boolean or duration set to an empty value (`UNIFI_VERIFY_TLS=`) uses its default, as if it were not set. So do `METRICS_ADDR`, `DATA_DIR`, `DECISION_BURST_SIZE` and `ABUSEIPDB_REPORT_DAILY_LIMIT`.
+A boolean or duration set to an empty value (`UNIFI_VERIFY_TLS=`) uses its default, as if it were not set. So do `METRICS_ADDR`, `DATA_DIR` and `ABUSEIPDB_REPORT_DAILY_LIMIT`.
 
 `UNIFI_API_KEY`, `UNIFI_USERNAME`, `UNIFI_PASSWORD`, `CROWDSEC_LAPI_KEY` and `ABUSEIPDB_API_KEY` support Docker secrets and Kubernetes secrets via the `_FILE` suffix: set the variable to the path of a file containing the secret, and the application reads and trims its contents at startup.
 
@@ -125,8 +125,6 @@ UNIFI_SITES=default,homelab,iot
 | `SHARD_MERGE_THRESHOLD` | `0` | No | IPs at or below this count make a shard eligible for consolidation into another shard. `0` = auto (50% of `SHARD_LIMIT`). `-1` disables rebalancing. A merge fills the other shards to at most 95% of their capacity. |
 | `CIRCUIT_BREAKER_THRESHOLD` | `5` | No | Consecutive controller failures before the circuit breaker opens and suspends syncs. A failed shard write counts unless the controller answered 400 or 429; a failed reconcile read or policy or rule check counts when it suggests the controller is unreachable or failing (a transport error, a timeout, a 5xx or a 401), not when it answers 400, 404, 409 or 429. Must be at least 1. |
 | `CIRCUIT_BREAKER_RESET_INTERVAL` | `60s` | No | How long the open breaker waits before allowing a probe request (half-open). Must be greater than 0. |
-
-`FIREWALL_GROUP_CAPACITY`, `FIREWALL_GROUP_CAPACITY_V4` and `FIREWALL_GROUP_CAPACITY_V6` are the deprecated names of the shard limits. They still work, and each logs a deprecation warning at startup. A family's capacity is the first of these that is set and non-zero, capped at `SHARD_LIMIT`: `SHARD_LIMIT_V4` (or `_V6`), then `FIREWALL_GROUP_CAPACITY_V4` (or `_V6`), then `FIREWALL_GROUP_CAPACITY`. With none of them set, a family uses `SHARD_LIMIT`.
 
 ### Firewall mode details
 
@@ -456,25 +454,6 @@ On startup, stored bans that `BLOCK_WHITELIST` now covers, private addresses, an
 
 ---
 
-## Decision Rate Limiting
-
-> **Deprecated.** These settings will be removed in 3.0. Bans are written to the controller in batches, so pacing decisions only delays them. Setting a limit logs a warning at startup.
-
-A token-bucket rate limiter can throttle how fast decisions are dequeued and applied to UniFi during large ban waves. When the limiter is active, excess decisions are queued and processed as tokens refill. Every decision counts, so an address with several decisions uses several tokens. Only bans are limited; deleted and expired decisions are applied at once, so a restart against a LAPI holding many expired decisions does not stay unready while they are worked through.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DECISION_RATE_LIMIT` | `0` | Maximum ban decisions applied per second; deleted and expired decisions are not paced. `0` disables rate limiting (unlimited throughput). |
-| `DECISION_BURST_SIZE` | `1000` | Token-bucket burst capacity — the maximum number of decisions that can be processed in a single burst before the rate limit takes effect. Must be at least 1 when `DECISION_RATE_LIMIT` is set; has no effect when `DECISION_RATE_LIMIT=0`. |
-
-```bash
-# Allow up to 500 decisions/s with a burst of 2000
-DECISION_RATE_LIMIT=500
-DECISION_BURST_SIZE=2000
-```
-
----
-
 ## Session Management
 
 | Variable | Default | Description |
@@ -743,8 +722,9 @@ WEBHOOK_EVENTS=circuit_breaker_open,circuit_breaker_close,reconcile_drift
 
 | Variable | Effect |
 |----------|--------|
-| `FIREWALL_BATCH_WINDOW` | Renamed to `SYNC_INTERVAL`. When `SYNC_INTERVAL` is not set, its value is used, with a deprecation warning at startup; a value that is not a duration fails validation. |
-| `FIREWALL_FLUSH_CONCURRENCY` | No effect: shards are written one at a time. Setting it logs a warning at startup. |
-| `BLOCKLIST_NAME_PREFIX` | Ignored. |
+| `FIREWALL_GROUP_CAPACITY`, `FIREWALL_GROUP_CAPACITY_V4`, `FIREWALL_GROUP_CAPACITY_V6` | Startup error naming `SHARD_LIMIT`, `SHARD_LIMIT_V4` or `SHARD_LIMIT_V6`. |
+| `ENABLE_IPV6` | Startup error naming `UNIFI_DIAL_IPV6`. |
+| `FIREWALL_BATCH_WINDOW` | Startup error naming `SYNC_INTERVAL`. |
+| `FIREWALL_FLUSH_CONCURRENCY`, `BLOCKLIST_NAME_PREFIX`, `DECISION_RATE_LIMIT`, `DECISION_BURST_SIZE` | No effect. Setting one logs a warning at startup. |
 | `ZONE_PAIRS_SCENARIO_MAP` | Startup error. Per-scenario policies were never provisioned; use `ZONE_PAIRS`. |
 | `CLOUDFLARE_ZWHITELIST_ENABLED` | Startup error naming `CLOUDFLARE_WHITELIST_ENABLED`, the correct spelling. |

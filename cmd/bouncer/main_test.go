@@ -25,26 +25,6 @@ func buildRoot() *cobra.Command {
 	return root
 }
 
-func TestResolveCapacitiesHonorsShardLimit(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		cfg            config.Config
-		wantV4, wantV6 int
-	}{
-		{name: "default cap", cfg: config.Config{ShardLimit: 9000, FirewallGroupCapacity: 10000}, wantV4: 9000, wantV6: 9000},
-		{name: "family override", cfg: config.Config{ShardLimit: 9000, FirewallGroupCapacity: 10000, FirewallGroupCapacityV4: 4000, FirewallGroupCapacityV6: 5000}, wantV4: 4000, wantV6: 5000},
-		{name: "v4 override leaves v6 on the shared value", cfg: config.Config{ShardLimit: 10000, FirewallGroupCapacity: 8000, FirewallGroupCapacityV4: 40}, wantV4: 40, wantV6: 8000},
-		{name: "nothing set uses SHARD_LIMIT", cfg: config.Config{ShardLimit: 10000}, wantV4: 10000, wantV6: 10000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			v4, v6 := resolveCapacities(&tc.cfg)
-			if v4 != tc.wantV4 || v6 != tc.wantV6 {
-				t.Fatalf("capacities = %d/%d, want %d/%d", v4, v6, tc.wantV4, tc.wantV6)
-			}
-		})
-	}
-}
-
 // TestRootSubcommands verifies all expected subcommands are registered.
 func TestRootSubcommands(t *testing.T) {
 	root := buildRoot()

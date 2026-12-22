@@ -16,7 +16,7 @@ body:
     attributes:
       label: Version
       description: Output of `cs-unifi-bouncer-pro version` or the release tag
-      placeholder: "v2.7.0"
+      placeholder: "v3.0.0"
     validations:
       required: true
 

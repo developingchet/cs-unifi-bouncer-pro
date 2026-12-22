@@ -228,19 +228,19 @@ To verify a release image:
 
 ```bash
 # Verify Cosign signature
-cosign verify developingchet/cs-unifi-bouncer-pro:2.7.0 \
+cosign verify developingchet/cs-unifi-bouncer-pro:3.0.0 \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
 # Verify the SBOM attestation and print the SBOM
-cosign verify-attestation developingchet/cs-unifi-bouncer-pro:2.7.0 \
+cosign verify-attestation developingchet/cs-unifi-bouncer-pro:3.0.0 \
   --type cyclonedx \
   --certificate-identity-regexp="https://github.com/developingchet/cs-unifi-bouncer-pro/.github/workflows/release.yml@refs/tags/.*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
   | jq -r '.payload | @base64d | fromjson | .predicate'
 
 # Verify the build provenance (GitHub CLI)
-gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:2.7.0 \
+gh attestation verify oci://developingchet/cs-unifi-bouncer-pro:3.0.0 \
   --repo developingchet/cs-unifi-bouncer-pro
 ```
 

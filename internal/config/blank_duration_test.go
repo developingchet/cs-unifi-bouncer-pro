@@ -16,9 +16,6 @@ func TestBlankDurationUsesDefault(t *testing.T) {
 			func(c *Config) time.Duration { return c.SyncInterval }, 30 * time.Second},
 		{"quoted blank UNIFI_HTTP_TIMEOUT", map[string]string{"UNIFI_HTTP_TIMEOUT": `""`},
 			func(c *Config) time.Duration { return c.UnifiHTTPTimeout }, 120 * time.Second},
-		{"blank SYNC_INTERVAL lets FIREWALL_BATCH_WINDOW apply",
-			map[string]string{"SYNC_INTERVAL": " ", "FIREWALL_BATCH_WINDOW": "45s"},
-			func(c *Config) time.Duration { return c.SyncInterval }, 45 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -42,7 +39,7 @@ func TestBlankSettingUsesDefault(t *testing.T) {
 	for _, key := range []string{
 		"UNIFI_VERIFY_TLS", "UNIFI_REQUIRE_HTTPS", "CROWDSEC_LAPI_VERIFY_TLS", "FIREWALL_ENABLE_IPV6",
 		"FIREWALL_RECONCILE_ON_START", "METRICS_ENABLED", "HEALTH_CHECK_LAPI",
-		"METRICS_ADDR", "DATA_DIR", "DECISION_BURST_SIZE",
+		"METRICS_ADDR", "DATA_DIR",
 		"UNIFI_API_DEBUG", "UNIFI_SITES_AUTO", "UNIFI_DIAL_IPV6", "FIREWALL_LOG_DROPS",
 		"CLOUDFLARE_WHITELIST_ENABLED", "CROWDSEC_LAPI_ALLOW_HTTP", "DRY_RUN",
 	} {
@@ -63,7 +60,6 @@ func TestBlankSettingUsesDefault(t *testing.T) {
 			"HEALTH_CHECK_LAPI":            func(c *Config) any { return c.HealthCheckLAPI },
 			"METRICS_ADDR":                 func(c *Config) any { return c.MetricsAddr },
 			"DATA_DIR":                     func(c *Config) any { return c.DataDir },
-			"DECISION_BURST_SIZE":          func(c *Config) any { return c.DecisionBurstSize },
 			"UNIFI_API_DEBUG":              func(c *Config) any { return c.UnifiAPIDebug },
 			"UNIFI_SITES_AUTO":             func(c *Config) any { return c.UnifiSitesAuto },
 			"UNIFI_DIAL_IPV6":              func(c *Config) any { return c.UnifiDialIPv6 },

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
@@ -15,6 +17,9 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// storeLockTimeout bounds the wait for another process to release the database.
+const storeLockTimeout = 5 * time.Second
+
 // nopRecorder is a MetricsRecorder that discards all recordings.
 // Used when LAPI_METRICS_PUSH_INTERVAL=0 (reporting disabled).
 type nopRecorder struct{}
@@ -24,6 +29,9 @@ func (nopRecorder) RecordBan(_, _ string) {}
 func (nopRecorder) RecordDeletion() {}
 
 func openStore(cfg *config.Config, log zerolog.Logger) (storage.Store, error) {
+	if err := checkStoredFormat(cfg.DataDir); err != nil {
+		return nil, err
+	}
 	if cfg.DryRun {
 		return storage.NewDryRunStore(cfg.DataDir)
 	}
@@ -31,25 +39,27 @@ func openStore(cfg *config.Config, log zerolog.Logger) (storage.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	migrations := &migrationStore{Store: store}
-	if err := convertLegacyData(migrations, cfg, log); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	rekeyed, err := banstate.CanonicalizeHostPrefixes(migrations)
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("canonicalize stored bans: %w", err)
-	}
-	if rekeyed > 0 {
-		log.Warn().Int("bans", rekeyed).
-			Msg("rekeyed bans stored as /32 or /128 host prefixes under the bare address; UniFi rejects host prefixes, so these bans were not enforced until now")
-	}
-	if err := dropUnbannable(migrations, cfg, log); err != nil {
+	if err := dropUnbannable(store, cfg, log); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
 	return store, nil
+}
+
+// checkStoredFormat refuses a database 2.x has not converted. It opens the
+// file read-only, because a read-write open already writes to it.
+func checkStoredFormat(dataDir string) error {
+	store, err := storage.NewBboltStoreReadOnlyTimeout(dataDir, storeLockTimeout)
+	if errors.Is(err, storage.ErrDatabaseLocked) {
+		return fmt.Errorf("stop the running bouncer before offline commands: %w", err)
+	}
+	if err != nil {
+		// The file is missing, empty or damaged. Opening it for use creates it
+		// or reports the damage.
+		return nil
+	}
+	defer func() { _ = store.Close() }()
+	return banstate.CheckFormat(store)
 }
 
 // dropUnbannable lifts stored bans that BLOCK_WHITELIST or the range guards

@@ -42,37 +42,6 @@ func TestNewMetricsServer_BoundsConnections(t *testing.T) {
 	}
 }
 
-func TestBouncer_New_RateLimiterNilWhenDisabled(t *testing.T) {
-	cfg := &config.Config{
-		UnifiSites:           []string{"default"},
-		BanTTL:               24 * time.Hour,
-		CrowdSecLAPIURL:      "http://localhost:8080",
-		CrowdSecLAPIKey:      "test-key",
-		CrowdSecPollInterval: 30 * time.Second,
-		DecisionRateLimit:    0,
-	}
-	b := newTestBouncer(t, cfg)
-	if b.limiter != nil {
-		t.Error("expected nil limiter when DecisionRateLimit=0")
-	}
-}
-
-func TestBouncer_New_RateLimiterCreatedWhenEnabled(t *testing.T) {
-	cfg := &config.Config{
-		UnifiSites:           []string{"default"},
-		BanTTL:               24 * time.Hour,
-		CrowdSecLAPIURL:      "http://localhost:8080",
-		CrowdSecLAPIKey:      "test-key",
-		CrowdSecPollInterval: 30 * time.Second,
-		DecisionRateLimit:    100,
-		DecisionBurstSize:    10,
-	}
-	b := newTestBouncer(t, cfg)
-	if b.limiter == nil {
-		t.Error("expected non-nil limiter when DecisionRateLimit=100")
-	}
-}
-
 // TestBouncer_ExpiresAt_Zero verifies that a zero duration returns a zero Time.
 func TestBouncer_ExpiresAt_Zero(t *testing.T) {
 	ts := expiresAt(0)

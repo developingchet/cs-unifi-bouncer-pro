@@ -880,7 +880,7 @@ func baseEnv(t *testing.T) {
 	setEnv(t, "CROWDSEC_LAPI_KEY", "lapi-key")
 	for _, key := range []string{
 		"LOG_LEVEL", "LOG_FORMAT", "BLOCK_WHITELIST", "CROWDSEC_LAPI_URL",
-		"FIREWALL_GROUP_CAPACITY", "BAN_TTL", "JANITOR_INTERVAL", "FIREWALL_MODE", "ZONE_PAIRS",
+		"BAN_TTL", "JANITOR_INTERVAL", "FIREWALL_MODE", "ZONE_PAIRS",
 	} {
 		unsetEnv(t, key)
 	}
@@ -956,13 +956,6 @@ func TestValidation(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "firewall_group_capacity_zero_valid",
-			setup: func(t *testing.T) {
-				setEnv(t, "FIREWALL_GROUP_CAPACITY", "0")
-			},
-			wantErr: false, // 0 means "use default"
-		},
-		{
 			name: "invalid_janitor_interval_zero",
 			setup: func(t *testing.T) {
 				setEnv(t, "JANITOR_INTERVAL", "0s")
@@ -990,38 +983,6 @@ func TestValidation(t *testing.T) {
 				t.Errorf("expected no error, got: %v", err)
 			}
 		})
-	}
-}
-
-func TestDeprecationAlias_FirewallBatchWindow(t *testing.T) {
-	baseEnv(t)
-	t.Setenv("FIREWALL_BATCH_WINDOW", "60s")
-	unsetEnv(t, "SYNC_INTERVAL")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.SyncInterval.Seconds() != 60 {
-		t.Errorf("expected SyncInterval=60s from FIREWALL_BATCH_WINDOW, got %s", cfg.SyncInterval)
-	}
-	if len(cfg.DeprecationWarnings) == 0 {
-		t.Error("expected deprecation warning for FIREWALL_BATCH_WINDOW")
-	}
-}
-
-func TestDeprecationAlias_SyncIntervalWins(t *testing.T) {
-	baseEnv(t)
-	t.Setenv("FIREWALL_BATCH_WINDOW", "60s")
-	t.Setenv("SYNC_INTERVAL", "120s")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	// SYNC_INTERVAL takes precedence over the deprecated FIREWALL_BATCH_WINDOW
-	if cfg.SyncInterval.Seconds() != 120 {
-		t.Errorf("expected SyncInterval=120s (SYNC_INTERVAL wins), got %s", cfg.SyncInterval)
 	}
 }
 
@@ -1217,8 +1178,6 @@ func TestValidateRuntimeLimits(t *testing.T) {
 		{"empty sites", func(c *Config) { c.UnifiSites = nil }},
 		{"zero poll interval", func(c *Config) { c.CrowdSecPollInterval = 0 }},
 		{"zero shutdown grace", func(c *Config) { c.ShutdownGracePeriod = 0 }},
-		{"negative rate limit", func(c *Config) { c.DecisionRateLimit = -1 }},
-		{"rate limit without burst", func(c *Config) { c.DecisionRateLimit = 10; c.DecisionBurstSize = 0 }},
 		{"cloudflare whitelist in legacy mode", func(c *Config) {
 			c.CloudflareWhitelistEnabled = true
 			c.CloudflareZonePairs = []string{"External->Internal"}
