@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -24,10 +27,18 @@ func TestOpenStoreRefusesUnconvertedDatabase(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	path := filepath.Join(dir, "bouncer.db")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, dryRun := range []bool{true, false} {
 		if _, err := openStore(&config.Config{DataDir: dir, DryRun: dryRun}, zerolog.Nop()); !errors.Is(err, banstate.ErrOldFormat) {
 			t.Fatalf("dry run %v: openStore = %v, want %v", dryRun, err, banstate.ErrOldFormat)
 		}
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the refused database file changed (read error %v)", err)
 	}
 	store, err = storage.NewBboltStore(dir, zerolog.Nop(), 0)
 	if err != nil {
