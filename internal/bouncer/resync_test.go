@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 )
 
@@ -110,8 +112,8 @@ func TestResync_NullListIsEmpty(t *testing.T) {
 }
 
 func TestDecodeDecisions_RejectsOversizedBody(t *testing.T) {
-	body := strings.NewReader("[" + strings.Repeat(" ", resyncMaxBody) + "]")
-	if _, err := decodeDecisions(body); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	body := strings.NewReader("[" + strings.Repeat(" ", int(resyncLimits.body)) + "]")
+	if _, err := decodeDecisions(body, resyncLimits); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("err = %v, want size error", err)
 	}
 }
@@ -120,14 +122,14 @@ func TestDecodeDecisions_DecisionCountLimit(t *testing.T) {
 	list := func(n int) string {
 		return "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]"
 	}
-	got, err := decodeDecisions(strings.NewReader(list(resyncMaxDecisions)))
+	got, err := decodeDecisions(strings.NewReader(list(resyncLimits.decisions)), resyncLimits)
 	if err != nil {
 		t.Fatalf("list at the limit: %v", err)
 	}
-	if len(got) != resyncMaxDecisions {
-		t.Fatalf("decoded %d decisions, want %d", len(got), resyncMaxDecisions)
+	if len(got) != resyncLimits.decisions {
+		t.Fatalf("decoded %d decisions, want %d", len(got), resyncLimits.decisions)
 	}
-	if _, err := decodeDecisions(strings.NewReader(list(resyncMaxDecisions + 1))); err == nil ||
+	if _, err := decodeDecisions(strings.NewReader(list(resyncLimits.decisions+1)), resyncLimits); err == nil ||
 		!strings.Contains(err.Error(), "more than") {
 		t.Fatalf("err = %v, want a decision count error", err)
 	}
@@ -155,7 +157,7 @@ func TestDecodeDecisions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := decodeDecisions(strings.NewReader(tt.body))
+			got, err := decodeDecisions(strings.NewReader(tt.body), resyncLimits)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want it to mention %q", err, tt.wantErr)
@@ -184,8 +186,8 @@ func TestResync_SkipsDecisionsDeletedDuringTheResync(t *testing.T) {
 	var b *Bouncer
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		action, scope, ip := "ban", "ip", "203.0.113.2"
-		deleted := &models.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
-		b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream", time.Now())
+		deleted := &decision.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
+		b.handleDecisionBlock(context.Background(), &decision.StreamResponse{Deleted: []*decision.Decision{deleted}}, "stream", time.Now())
 		_, _ = w.Write([]byte(resyncDecisions))
 	}))
 	defer srv.Close()
@@ -217,8 +219,8 @@ func TestResync_SkipsDecisionsDeletedDuringTheResync(t *testing.T) {
 func TestResync_DeletionsDoNotOutliveTheResync(t *testing.T) {
 	b, jobs, _ := newResyncBouncer(t, resyncDecisions, http.StatusOK)
 	action, scope, ip := "ban", "ip", "203.0.113.2"
-	deleted := &models.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
-	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream", time.Now())
+	deleted := &decision.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
+	b.handleDecisionBlock(context.Background(), &decision.StreamResponse{Deleted: []*decision.Decision{deleted}}, "stream", time.Now())
 	*jobs = nil
 
 	if err := b.resync(context.Background()); err != nil {
@@ -226,5 +228,62 @@ func TestResync_DeletionsDoNotOutliveTheResync(t *testing.T) {
 	}
 	if len(*jobs) != 2 {
 		t.Fatalf("jobs = %+v, want bans for ids 1 and 2", *jobs)
+	}
+}
+
+// The LAPI counts a stream answer as delivered even when the connection broke
+// off, so the ban it held only arrives with a full list.
+func TestCutOffStreamAnswerIsFollowedByResync(t *testing.T) {
+	old := lostAnswerDelay
+	lostAnswerDelay = 10 * time.Millisecond
+	t.Cleanup(func() { lostAnswerDelay = old })
+
+	var polls, lists atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/decisions" && lists.Add(1) == 1:
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/v1/decisions":
+			_, _ = w.Write([]byte(resyncDecisions))
+		case polls.Add(1) == 2:
+			_, _ = w.Write([]byte(`{"new":[{"id":2,"value":"203.0.113.2"`))
+		default:
+			_, _ = w.Write([]byte(`{"new":null,"deleted":null}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	b := newTestBouncer(t, &config.Config{
+		UnifiSites: []string{"default"}, BanTTL: time.Hour, CrowdSecLAPIURL: srv.URL, CrowdSecLAPIKey: "test-key",
+		CrowdSecPollInterval: 5 * time.Millisecond, CrowdSecResyncInterval: time.Hour,
+	})
+	banned := make(chan string, 10)
+	b.handler = func(_ context.Context, jobs []SyncJob) []error {
+		for _, job := range jobs {
+			banned <- job.IP
+		}
+		return make([]error, len(jobs))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	blocks := make(chan decisionBlock)
+	var running sync.WaitGroup
+	running.Go(func() { _ = b.pollStream(ctx, blocks) })
+	running.Go(func() { b.runPeriodicResync(ctx) })
+	t.Cleanup(func() { cancel(); running.Wait() })
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case <-blocks:
+		case ip := <-banned:
+			if ip != "203.0.113.1" && ip != "203.0.113.2" {
+				t.Fatalf("banned %s, want an address of the list", ip)
+			}
+			if got := lists.Load(); got != 2 {
+				t.Errorf("%d list requests, want a failed one and its repeat", got)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the lost ban was never recovered")
+		}
 	}
 }

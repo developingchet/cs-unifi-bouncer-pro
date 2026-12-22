@@ -4,14 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/rs/zerolog"
 )
 
 func strPtr(s string) *string { return &s }
 
-func makeDecision(action, scope, value, scenario, origin, duration string) *models.Decision {
-	return &models.Decision{
+func makeDecision(action, scope, value, scenario, origin, duration string) *Decision {
+	return &Decision{
 		Type:     strPtr(action),
 		Scope:    strPtr(scope),
 		Value:    strPtr(value),
@@ -24,12 +23,12 @@ func makeDecision(action, scope, value, scenario, origin, duration string) *mode
 func TestFilterMissingRequiredFields(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		decision *models.Decision
+		decision *Decision
 	}{
 		{name: "nil decision"},
-		{name: "missing type", decision: &models.Decision{Scope: strPtr("ip"), Value: strPtr("1.2.3.4")}},
-		{name: "missing scope", decision: &models.Decision{Type: strPtr("ban"), Value: strPtr("1.2.3.4")}},
-		{name: "missing value", decision: &models.Decision{Type: strPtr("ban"), Scope: strPtr("ip")}},
+		{name: "missing type", decision: &Decision{Scope: strPtr("ip"), Value: strPtr("1.2.3.4")}},
+		{name: "missing scope", decision: &Decision{Type: strPtr("ban"), Value: strPtr("1.2.3.4")}},
+		{name: "missing value", decision: &Decision{Type: strPtr("ban"), Scope: strPtr("ip")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if Filter(tc.decision, NewFilterConfig(), zerolog.Nop()).Passed {

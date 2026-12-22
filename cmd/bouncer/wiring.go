@@ -177,6 +177,5 @@ func buildLogger(cfg *config.Config) zerolog.Logger {
 		redactWriter := logger.NewRedactWriter(os.Stderr)
 		base = zerolog.New(redactWriter).Level(level).With().Timestamp().Logger()
 	}
-	logger.ForwardLogrus(base)
 	return base
 }

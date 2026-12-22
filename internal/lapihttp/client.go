@@ -38,10 +38,6 @@ func NewClient(verifyTLS bool, caPath string, timeout time.Duration) (*http.Clie
 	return &http.Client{
 		Transport:     transport,
 		Timeout:       timeout,
-		CheckRedirect: RefuseRedirect,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
-
-// RefuseRedirect is an http.Client CheckRedirect function that returns the
-// redirect itself as the response instead of following it.
-func RefuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

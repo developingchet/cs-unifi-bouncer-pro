@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"golang.org/x/time/rate"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 )
 
 // startupSyncTime runs consumeStream over one block with the given limiter
 // and returns how long OnStartupSynced took to fire and how many jobs ran.
-func startupSyncTime(t *testing.T, limiter *rate.Limiter, block *models.DecisionsStreamResponse) (time.Duration, int) {
+func startupSyncTime(t *testing.T, limiter *rate.Limiter, block *decision.StreamResponse) (time.Duration, int) {
 	t.Helper()
 	b := newTestBouncer(t, &config.Config{UnifiSites: []string{"default"}, BanTTL: time.Hour})
 	b.limiter = limiter
@@ -61,7 +61,7 @@ func TestConsumeStream_DeletionsAreNotRateLimited(t *testing.T) {
 	block := banBlock(1, 2)
 	for i := range 200 {
 		action, scope, value := "ban", "ip", fmt.Sprintf("198.51.100.%d", i%250)
-		block.Deleted = append(block.Deleted, &models.Decision{ID: int64(1000 + i), Type: &action, Scope: &scope, Value: &value})
+		block.Deleted = append(block.Deleted, &decision.Decision{ID: int64(1000 + i), Type: &action, Scope: &scope, Value: &value})
 	}
 	elapsed, applied := startupSyncTime(t, rate.NewLimiter(rate.Limit(2), 2), block)
 	if elapsed > 3*time.Second {

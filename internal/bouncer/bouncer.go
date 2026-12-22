@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
-	csbouncer "github.com/crowdsecurity/go-cs-bouncer"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/controller"
@@ -39,15 +37,16 @@ type Bouncer struct {
 	handler   JobHandler
 	filterCfg decision.FilterConfig
 	log       zerolog.Logger
-	streamBnc *csbouncer.StreamBouncer
-	// lapiResyncHTTP has a longer timeout for the full decision list.
-	lapiResyncHTTP *http.Client
+	// lapiHTTP has no timeout of its own; each request sets one.
+	lapiHTTP *http.Client
 	// resyncRejected holds the sources of decisions the filter rejected on
 	// the last resync. Only the resync goroutine touches it.
 	resyncRejected map[string]struct{}
 	// resyncEmpty is set when the last resync found no active decision while
 	// claims were held. Only the resync goroutine touches it.
 	resyncEmpty bool
+	// answerLost holds a token after a stream answer that arrived in part.
+	answerLost chan struct{}
 	// resyncDeleted tracks stream deletions that race with a resync.
 	resyncDeleted resyncDeletions
 	// shortOverrides keeps the resync from repeating bans that have served
@@ -89,22 +88,9 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 		filterCfg.BanTypes = cfg.BlockDecisionTypes
 	}
 
-	resyncClient, err := lapihttp.NewClient(cfg.CrowdSecLAPIVerifyTLS, cfg.CrowdSecLAPICACert, resyncHTTPTimeout)
+	lapiClient, err := lapihttp.NewClient(cfg.CrowdSecLAPIVerifyTLS, cfg.CrowdSecLAPICACert, 0)
 	if err != nil {
-		return nil, fmt.Errorf("configure LAPI resync client: %w", err)
-	}
-
-	// StreamBouncer.TickerInterval is a string like "30s"
-	tickerStr := cfg.CrowdSecPollInterval.String()
-	skipVerify := !cfg.CrowdSecLAPIVerifyTLS
-	streamBnc := &csbouncer.StreamBouncer{
-		APIKey:              cfg.CrowdSecLAPIKey,
-		APIUrl:              cfg.CrowdSecLAPIURL,
-		CAPath:              cfg.CrowdSecLAPICACert,
-		TickerInterval:      tickerStr,
-		InsecureSkipVerify:  &skipVerify,
-		UserAgent:           lapihttp.UserAgent(BinaryVersion),
-		RetryInitialConnect: true,
+		return nil, fmt.Errorf("configure LAPI client: %w", err)
 	}
 
 	b := &Bouncer{
@@ -115,10 +101,10 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 
 		filterCfg: filterCfg,
 		log:       log,
-		streamBnc: streamBnc,
 		recorder:  recorder,
 
-		lapiResyncHTTP: resyncClient,
+		lapiHTTP:   lapiClient,
+		answerLost: make(chan struct{}, 1),
 	}
 	b.handler = makeJobHandler(store, claims, cfg, recorder, log, &b.resyncDeleted)
 	if cfg.DecisionRateLimit > 0 {
@@ -129,10 +115,6 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 
 // Run starts all goroutines and blocks until ctx is cancelled or a fatal error occurs.
 func (b *Bouncer) Run(ctx context.Context) error {
-	if err := b.initStream(); err != nil {
-		return err
-	}
-
 	g, gctx := errgroup.WithContext(ctx)
 
 	// CrowdSec stream processor
@@ -168,22 +150,6 @@ func (b *Bouncer) Run(ctx context.Context) error {
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
-	return nil
-}
-
-// initStream prepares the LAPI stream client. The LAPI is asked for every
-// decision, not only the longest per address: the filters may reject the
-// longest one and accept another, and each decision holds its own claim, which
-// only a report of its own deletion releases.
-func (b *Bouncer) initStream() error {
-	if err := b.streamBnc.Init(); err != nil {
-		return fmt.Errorf("init CrowdSec stream: %w", err)
-	}
-	client := b.streamBnc.APIClient.GetClient()
-	// The library's transport adds the API key to every request it sends, so a
-	// followed redirect would hand the key to whatever host it names.
-	client.CheckRedirect = lapihttp.RefuseRedirect
-	client.Transport = lapihttp.StreamAllDecisions(client.Transport)
 	return nil
 }
 
@@ -244,6 +210,8 @@ func (b *Bouncer) processStream(ctx context.Context) error {
 // consumeStream applies decision blocks until ctx ends or the stream fails.
 func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan decisionBlock, runErr <-chan error) error {
 	durable := false
+	pull := pullCheckpoint{store: b.store, log: b.log, dryRun: b.cfg.DryRun}
+	defer pull.save()
 	for {
 		select {
 		case <-ctx.Done():
@@ -288,12 +256,7 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan decisionBlock
 				durable = true
 				b.startupDurable.Store(true)
 			}
-			metrics.StreamPull.SetToCurrentTime()
-			if !b.cfg.DryRun {
-				if err := b.store.SaveCheckpoint("stream", storage.Checkpoint{At: time.Now().UTC()}); err != nil {
-					b.log.Warn().Err(err).Msg("save stream timestamp")
-				}
-			}
+			pull.done(len(block.decisions.New)+len(block.decisions.Deleted) > 0)
 			if err := b.fwMgr.SyncDirty(ctx, b.cfg.UnifiSites); err != nil {
 				if b.OnDegraded != nil {
 					b.OnDegraded(true)
@@ -339,7 +302,7 @@ const decisionBatchSize = 500
 // periodic full pull. at is when the LAPI reported the decisions, which their
 // remaining durations count from. It reports false when ctx ended before every
 // decision of the block was admitted.
-func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.DecisionsStreamResponse, source string, at time.Time) (complete bool) {
+func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *decision.StreamResponse, source string, at time.Time) (complete bool) {
 	if decisions == nil {
 		b.log.Warn().Msg("ignoring empty CrowdSec decision block")
 		return true
@@ -348,7 +311,7 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 	// neighbouring records, which rewrites far fewer database pages. Decisions
 	// on one address keep their order.
 	bans := slices.Clone(decisions.New)
-	slices.SortStableFunc(bans, func(x, y *models.Decision) int {
+	slices.SortStableFunc(bans, func(x, y *decision.Decision) int {
 		return strings.Compare(decisionValue(x), decisionValue(y))
 	})
 	batch := make([]SyncJob, 0, min(len(decisions.New)+len(decisions.Deleted), decisionBatchSize))
@@ -360,7 +323,7 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 	}()
 	for _, list := range []struct {
 		action    string
-		decisions []*models.Decision
+		decisions []*decision.Decision
 	}{{"ban", bans}, {"delete", decisions.Deleted}} {
 		for _, d := range list.decisions {
 			job, ok := b.decisionJob(d, list.action, source, at)
@@ -430,7 +393,7 @@ func (b *Bouncer) runJobs(ctx context.Context, jobs []SyncJob) bool {
 // decisionJob filters d, which the LAPI reported at the given time, and builds
 // its job. It reports false for a decision that is filtered out or must be
 // skipped.
-func (b *Bouncer) decisionJob(d *models.Decision, action, source string, at time.Time) (SyncJob, bool) {
+func (b *Bouncer) decisionJob(d *decision.Decision, action, source string, at time.Time) (SyncJob, bool) {
 	filter := decision.Filter
 	if action == "delete" {
 		filter = decision.FilterDeleted
@@ -485,7 +448,7 @@ func (b *Bouncer) decisionJob(d *models.Decision, action, source string, at time
 }
 
 // decisionValue returns the address of d, or "" for an entry without one.
-func decisionValue(d *models.Decision) string {
+func decisionValue(d *decision.Decision) string {
 	if d == nil {
 		return ""
 	}
@@ -502,7 +465,7 @@ func deref(s *string) string {
 // decisionIDPrefix starts the claim source of a decision with a LAPI ID.
 const decisionIDPrefix = "crowdsec:id:"
 
-func decisionSource(d *models.Decision) string {
+func decisionSource(d *decision.Decision) string {
 	if d.ID != 0 {
 		return decisionIDPrefix + strconv.FormatInt(d.ID, 10)
 	}

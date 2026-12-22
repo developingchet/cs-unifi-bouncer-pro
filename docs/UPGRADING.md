@@ -6,6 +6,9 @@
 - Multicast, `0.0.0.0/8`, `240.0.0.0/4` and other reserved ranges are treated like private ones and are never banned. Stored bans on them are lifted at the next start.
 - The LAPI stream no longer follows redirects, like the other LAPI requests. If a proxy redirects `CROWDSEC_LAPI_URL`, for example from `http://` to `https://`, set the final URL.
 - A policy or rule that has the name of one of the bouncer's but another description is never changed, also when it appears while the bouncer creates its own.
+- The LAPI stream uses the bouncer's own HTTP client instead of the CrowdSec Go library, with the same settings as its other LAPI requests. It therefore honours `HTTP_PROXY` and `HTTPS_PROXY`; add the LAPI host to `NO_PROXY` if the proxy cannot reach it. A certificate from `CROWDSEC_LAPI_CA_CERT` is trusted in addition to the system's CAs. A failed request logs the HTTP status, not the LAPI's error text.
+- `DECISION_RATE_LIMIT` and `DECISION_BURST_SIZE` are deprecated and will be removed in 3.0. They still work; remove them, since bans reach the controller in batches either way.
+- The time of the last stream response in the database can be up to 10 minutes old after a crash. The metric and the live status are exact.
 
 ## From 2.5 to 2.6
 

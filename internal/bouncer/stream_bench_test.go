@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	"github.com/rs/zerolog"
@@ -16,13 +16,13 @@ import (
 
 // banBlock returns a stream block of n new ban decisions with IDs from
 // firstID, each for its own public address.
-func banBlock(firstID, n int) *models.DecisionsStreamResponse {
-	block := &models.DecisionsStreamResponse{}
+func banBlock(firstID, n int) *decision.StreamResponse {
+	block := &decision.StreamResponse{}
 	for i := range n {
 		id := firstID + i
 		action, scope, origin, scenario, duration := "ban", "ip", "crowdsec", "ssh-bf", "4h"
 		value := fmt.Sprintf("45.%d.%d.%d", id>>16&0xff, id>>8&0xff, id&0xff)
-		block.New = append(block.New, &models.Decision{
+		block.New = append(block.New, &decision.Decision{
 			ID: int64(id), Type: &action, Scope: &scope, Value: &value,
 			Origin: &origin, Scenario: &scenario, Duration: &duration,
 		})

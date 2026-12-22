@@ -3,43 +3,28 @@ package bouncer
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
-	"github.com/developingchet/cs-unifi-bouncer-pro/internal/lapihttp"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/metrics"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 )
 
-const (
-	// resyncHTTPTimeout bounds one full decision pull. A community blocklist
-	// of ~150k decisions is tens of megabytes of JSON.
-	resyncHTTPTimeout = 2 * time.Minute
-	// resyncMaxBody caps the size of the decision list response. A decision
-	// as the LAPI encodes it is around 200 bytes, so 64 MiB holds about
-	// 300k decisions, twice a ~150k-decision community blocklist. The list is
-	// decoded as it streams in, so memory follows the decoded decisions
-	// rather than the body, and this keeps them well inside the 512Mi limit
-	// of the example Kubernetes Deployment.
-	resyncMaxBody = 64 << 20
-	// resyncMaxDecisions caps the number of decisions in one response. Each
-	// decoded decision costs over 100 bytes however short its JSON is, so a
-	// list of near-empty objects that fits under resyncMaxBody could still
-	// decode to gigabytes. The cap sits above what resyncMaxBody holds of
-	// realistic decisions, so it only stops such degenerate lists.
-	resyncMaxDecisions = 500_000
-)
+// resyncTimeout bounds one full decision pull. A community blocklist of ~150k
+// decisions is tens of megabytes of JSON.
+const resyncTimeout = 2 * time.Minute
+
+// lostAnswerDelay is the wait from a lost stream answer to the resync that
+// makes up for it. It doubles with every failed attempt, up to the resync
+// interval, because a LAPI that keeps breaking off is not helped by requests
+// for its full list.
+var lostAnswerDelay = 30 * time.Second
 
 // The LAPI stream only returns decisions created after the bouncer's last
 // pull, and it compares a sub-second cursor with a created_at stored in whole
@@ -52,16 +37,37 @@ const (
 // last pull time, from which the LAPI works out which decisions ended since
 // the previous poll. The resync therefore also releases the claims of
 // decisions the list no longer holds.
+//
+// A stream answer that broke off may have held changes the LAPI does not
+// repeat, so it is followed by a resync of its own.
 func (b *Bouncer) runPeriodicResync(ctx context.Context) {
 	ticker := time.NewTicker(b.cfg.CrowdSecResyncInterval)
 	defer ticker.Stop()
+	var recovery <-chan time.Time // set while a lost answer waits for its resync
+	delay := lostAnswerDelay
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-b.answerLost:
+			if recovery == nil {
+				recovery = time.After(delay)
+			}
+			continue
 		case <-ticker.C:
-			if err := b.resync(ctx); err != nil && ctx.Err() == nil {
-				b.log.Warn().Err(err).Msg("CrowdSec decision resync failed")
+		case <-recovery:
+		}
+		err := b.resync(ctx)
+		switch {
+		case err == nil:
+			recovery, delay = nil, lostAnswerDelay
+		case ctx.Err() != nil:
+			return
+		default:
+			b.log.Warn().Err(err).Msg("CrowdSec decision resync failed")
+			if recovery != nil {
+				delay = min(2*delay, b.cfg.CrowdSecResyncInterval)
+				recovery = time.After(delay)
 			}
 		}
 	}
@@ -86,24 +92,22 @@ func (b *Bouncer) resync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	candidates := unheldDecisions(decisions, held)
 	gone := b.goneClaims(held, decisions, answered)
-	claimed := make(map[string]struct{})
-	err = storage.WalkBans(b.store, func(_ string, entry storage.BanEntry) {
-		for source := range entry.Claims {
-			claimed[source] = struct{}{}
-		}
-	})
+	// held is from before the list was requested, so the few decisions it
+	// lacks are looked up again.
+	missing, err := b.unclaimedDecisions(candidates)
 	if err != nil {
-		return fmt.Errorf("read ban database: %w", err)
+		return err
 	}
-	missing := b.passingDecisions(unclaimedDecisions(decisions, claimed))
+	missing = b.passingDecisions(missing)
 	if len(missing) == 0 && len(gone) == 0 {
 		b.log.Debug().Int("decisions", len(decisions)).Msg("CrowdSec resync: nothing missing")
 		return nil
 	}
 	// Claims are added before others are released, so an address whose
 	// decision was replaced by a newer one stays banned throughout.
-	if !b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{New: missing}, "resync", answered) ||
+	if !b.handleDecisionBlock(ctx, &decision.StreamResponse{New: missing}, "resync", answered) ||
 		!b.releaseClaims(ctx, gone, answered) {
 		return fmt.Errorf("incomplete decision resync")
 	}
@@ -148,7 +152,7 @@ func (b *Bouncer) decisionClaims(now time.Time) (map[decisionClaim]time.Time, er
 // list cannot vouch for that: when an entry cannot be matched to a claim, or
 // when the list is empty for the first time while claims are held, which may
 // be a LAPI that has just lost its database rather than one without decisions.
-func (b *Bouncer) goneClaims(held map[decisionClaim]time.Time, decisions []*models.Decision, at time.Time) map[decisionClaim]time.Time {
+func (b *Bouncer) goneClaims(held map[decisionClaim]time.Time, decisions []*decision.Decision, at time.Time) map[decisionClaim]time.Time {
 	maps.DeleteFunc(held, func(_ decisionClaim, end time.Time) bool { return banstate.RanOut(end, at) })
 	wasEmpty := b.resyncEmpty
 	b.resyncEmpty = len(decisions) == 0 && len(held) > 0
@@ -163,7 +167,7 @@ func (b *Bouncer) goneClaims(held map[decisionClaim]time.Time, decisions []*mode
 			return nil
 		}
 		// A value that does not parse was never banned.
-		if ip, _, err := decision.ParseAndSanitize(*d.Value); err == nil {
+		if ip, ok := decisionAddress(d); ok {
 			delete(held, decisionClaim{ip, decisionSource(d)})
 		}
 	}
@@ -193,113 +197,16 @@ func (b *Bouncer) releaseClaims(ctx context.Context, claims map[decisionClaim]ti
 
 // fetchActiveDecisions reads every active decision from the LAPI. It also
 // returns when the LAPI answered, which the remaining durations count from.
-func (b *Bouncer) fetchActiveDecisions(ctx context.Context) ([]*models.Decision, time.Time, error) {
-	query := url.Values{}
-	lapihttp.SetAllDecisions(query)
-	endpoint := strings.TrimRight(b.cfg.CrowdSecLAPIURL, "/") + "/v1/decisions?" + query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func (b *Bouncer) fetchActiveDecisions(ctx context.Context) ([]*decision.Decision, time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, resyncTimeout)
+	defer cancel()
+	body, answered, err := b.getDecisions(ctx, "/v1/decisions", url.Values{})
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("build decision list request: %w", err)
+		return nil, time.Time{}, err
 	}
-	req.Header.Set("X-Api-Key", b.cfg.CrowdSecLAPIKey)
-	req.Header.Set("User-Agent", lapihttp.UserAgent(BinaryVersion))
-
-	resp, err := b.lapiResyncHTTP.Do(req)
-	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("list decisions: %w", err)
-	}
-	answered := time.Now()
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, time.Time{}, fmt.Errorf("list decisions: LAPI returned %s", resp.Status)
-	}
-	decisions, err := decodeDecisions(resp.Body)
+	defer body.Close()
+	decisions, err := decodeDecisions(body, resyncLimits)
 	return decisions, answered, err
-}
-
-var errDecisionListTooLarge = errors.New("decision list too large")
-
-// cappedReader fails once more than max bytes have been read, so an oversized
-// body is an error rather than a silently truncated list.
-type cappedReader struct {
-	r    io.Reader
-	left int64
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.left < 0 {
-		return 0, errDecisionListTooLarge
-	}
-	if int64(len(p)) > c.left+1 {
-		p = p[:c.left+1]
-	}
-	n, err := c.r.Read(p)
-	c.left -= int64(n)
-	if c.left < 0 {
-		return n, errDecisionListTooLarge
-	}
-	return n, err
-}
-
-// decodeDecisions parses a decision list one element at a time, so the raw
-// JSON is never held in memory next to the decoded decisions. The LAPI answers
-// "null" when there are no active decisions. A body over resyncMaxBody, a list
-// of more than resyncMaxDecisions, or anything after the list is an error.
-func decodeDecisions(r io.Reader) ([]*models.Decision, error) {
-	dec := json.NewDecoder(&cappedReader{r: r, left: resyncMaxBody})
-	decisions, err := decodeDecisionList(dec)
-	if err == nil {
-		err = expectEOF(dec)
-	}
-	if errors.Is(err, errDecisionListTooLarge) {
-		return nil, fmt.Errorf("decision list exceeds %d MiB", resyncMaxBody>>20)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("decode decision list: %w", err)
-	}
-	return decisions, nil
-}
-
-// expectEOF fails unless only whitespace follows the decoded value. A
-// response with data after the list is malformed and is not applied.
-func expectEOF(dec *json.Decoder) error {
-	_, err := dec.Token()
-	switch {
-	case err == io.EOF:
-		return nil
-	case err != nil:
-		return err
-	default:
-		return errors.New("unexpected data after the decision list")
-	}
-}
-
-func decodeDecisionList(dec *json.Decoder) ([]*models.Decision, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	if tok == nil {
-		return nil, nil
-	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '[' {
-		return nil, fmt.Errorf("expected a JSON array, got %v", tok)
-	}
-	var decisions []*models.Decision
-	for dec.More() {
-		if len(decisions) == resyncMaxDecisions {
-			return nil, fmt.Errorf("decision list has more than %d decisions", resyncMaxDecisions)
-		}
-		var d models.Decision
-		if err := dec.Decode(&d); err != nil {
-			return nil, err
-		}
-		decisions = append(decisions, &d)
-	}
-	if _, err := dec.Token(); err != nil { // the closing bracket
-		return nil, err
-	}
-	return decisions, nil
 }
 
 // passingDecisions drops the decisions the filter pipeline rejects. A
@@ -308,10 +215,10 @@ func decodeDecisionList(dec *json.Decoder) ([]*models.Decision, error) {
 // decisions_filtered_total) once rather than once per resync. The set is
 // rebuilt from each run's input, so it never outgrows the active list. A
 // decision whose ban has served its duration override is dropped as well.
-func (b *Bouncer) passingDecisions(unclaimed []*models.Decision) []*models.Decision {
+func (b *Bouncer) passingDecisions(unclaimed []*decision.Decision) []*decision.Decision {
 	now := time.Now()
 	rejected := make(map[string]struct{}, len(b.resyncRejected))
-	var passing []*models.Decision
+	var passing []*decision.Decision
 	for _, d := range unclaimed {
 		source := decisionSource(d)
 		if _, seen := b.resyncRejected[source]; seen {
@@ -332,20 +239,55 @@ func (b *Bouncer) passingDecisions(unclaimed []*models.Decision) []*models.Decis
 	return passing
 }
 
-// unclaimedDecisions returns the decisions whose source has no claim yet.
-func unclaimedDecisions(decisions []*models.Decision, claimed map[string]struct{}) []*models.Decision {
-	var missing []*models.Decision
+// unheldDecisions returns the decisions without a claim in held. Those without
+// an ID or UUID cannot hold one and are left out.
+func unheldDecisions(decisions []*decision.Decision, held map[decisionClaim]time.Time) []*decision.Decision {
+	var unheld []*decision.Decision
 	for _, d := range decisions {
-		if d == nil {
+		if d == nil || decisionSource(d) == "" {
 			continue
 		}
-		source := decisionSource(d)
-		if source == "" {
-			continue
+		if ip, ok := decisionAddress(d); ok {
+			if _, claimed := held[decisionClaim{ip, decisionSource(d)}]; claimed {
+				continue
+			}
 		}
-		if _, ok := claimed[source]; !ok {
-			missing = append(missing, d)
+		unheld = append(unheld, d)
+	}
+	return unheld
+}
+
+// unclaimedDecisions returns the decisions that hold no claim in the ban
+// database, expired claims included.
+func (b *Bouncer) unclaimedDecisions(decisions []*decision.Decision) ([]*decision.Decision, error) {
+	addresses := make([]string, 0, len(decisions))
+	for _, d := range decisions {
+		if ip, ok := decisionAddress(d); ok {
+			addresses = append(addresses, ip)
 		}
 	}
-	return missing
+	stored, err := storage.ReadBans(b.store, addresses)
+	if err != nil {
+		return nil, fmt.Errorf("read ban database: %w", err)
+	}
+	var missing []*decision.Decision
+	for _, d := range decisions {
+		if ip, ok := decisionAddress(d); ok {
+			if _, claimed := stored[ip].Claims[decisionSource(d)]; claimed {
+				continue
+			}
+		}
+		missing = append(missing, d)
+	}
+	return missing, nil
+}
+
+// decisionAddress returns the address of d as the ban database keys it, or
+// false when d has none that could be banned.
+func decisionAddress(d *decision.Decision) (string, bool) {
+	if d.Value == nil {
+		return "", false
+	}
+	ip, _, err := decision.ParseAndSanitize(*d.Value)
+	return ip, err == nil
 }

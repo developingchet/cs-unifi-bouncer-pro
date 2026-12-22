@@ -168,7 +168,7 @@ Ban and unban decisions are processed synchronously, one CrowdSec decision batch
 2. **Delete** — the decision's claim is removed. Only when no active claim remains is the address removed from its shard and the bbolt record deleted.
 3. **Dry run** — the handler logs the intended change and persists nothing.
 
-The stream is requested with `dedup=false`. By default the LAPI sends only the longest decision per address, scope and type, which hides the others: one that passes the filters behind one that does not, and one still active when the longest is deleted. `internal/lapihttp.StreamAllDecisions` adds the parameter to the stream requests of the CrowdSec client library, which has no setting for it. LAPI releases before 1.4.2 ignore it; there the resync, whose list is never deduplicated, claims the hidden decisions.
+The stream is requested with `dedup=false`. By default the LAPI sends only the longest decision per address, scope and type, which hides the others: one that passes the filters behind one that does not, and one still active when the longest is deleted. LAPI releases before 1.4.2 ignore it; there the resync, whose list is never deduplicated, claims the hidden decisions.
 
 Re-delivered decisions update the same claim after a reconnect, while distinct decisions and feeds independently keep the ban alive. After all decisions in a batch are handled, `SyncDirty` writes the dirty shards to the controller (see [Shards and Syncing](#shards-and-syncing)).
 
@@ -387,7 +387,7 @@ Persistent state is stored in a single [bbolt](https://github.com/etcd-io/bbolt)
 
 | Bucket | Key | Value |
 |--------|-----|-------|
-| `checkpoints` | Source or site key | Last completed import or write and feed recovery state |
+| `checkpoints` | Source or site key | Last completed import or write and feed recovery state. The time of the last stream response is saved after a response with decisions, every 10 minutes and at shutdown; `status` and `/status/sync` report the live value while the daemon runs |
 | `bans` | IP string | msgpack-encoded `BanEntry` with expiry, source claims, the end of each decision its claim outlives, and pending state |
 | `groups` | site and group name | msgpack-encoded `GroupRecord` with UniFi ID, shard index, family, and members |
 | `policies` | site and policy name | msgpack-encoded `PolicyRecord` with UniFi ID and firewall mode |
@@ -414,13 +414,15 @@ The list of traffic matching lists carries every member of every shard, several 
 
 ### LAPI resync
 
-Every `CROWDSEC_RESYNC_INTERVAL` (default 1 hour) the bouncer re-reads all active decisions with `GET /v1/decisions`, applies any that pass the filters but have no claim in bbolt, and releases the claims of decisions the list no longer holds. This recovers decisions the stream skipped: the LAPI stores `created_at` in whole seconds and compares it with a sub-second poll time, so a decision created in the same second as a poll is otherwise only delivered after a restart.
+Every `CROWDSEC_RESYNC_INTERVAL` (default 1 hour) the bouncer re-reads all active decisions with `GET /v1/decisions`, applies any that pass the filters but have no claim in bbolt, and releases the claims of decisions the list no longer holds. This recovers decisions the stream skipped: the LAPI stores `created_at` in whole seconds and compares it with a sub-second poll time, so a decision created in the same second as a poll is otherwise only delivered after a restart. A stream answer that breaks off is followed by a resync 30 seconds later, because the LAPI may count its changes as delivered.
 
 Deletions can be missed because the LAPI works out which decisions ended from the bouncer's last pull time, and a `GET /v1/decisions` moves that time when it is over a minute old. The resync's own request does, so it has to look for ended decisions itself. The readiness check and `diagnose` use `HEAD`, which leaves the time alone.
 
 A claim is released only when the decision list was read in full and does not contain its decision ID on that address. Feed, manual and other claims are never touched, and claims are read before the list is requested, so a decision that arrives in between is safe. A list with an entry that has no ID or value releases nothing. An empty list releases nothing the first time and is trusted when the next resync is empty too, since a LAPI that has just lost its database looks the same as one without decisions. Only an empty list read while claims were held counts as the first. A lost database that holds a new decision already gives a list that is not empty, and is trusted. New claims are added before old ones are released, so an address whose decision was replaced stays banned.
 
-The list is decoded one decision at a time as it streams in, and a response over 64 MiB, with more than 500,000 decisions, or with data after the list fails that resync without applying any of it.
+The list is decoded one decision at a time as it streams in, and a response over 64 MiB, with more than 500,000 decisions, or with data after the list fails that resync without applying any of it. Stream responses are decoded the same way, with limits of 256 MiB and 2,000,000 decisions, because the bouncer cannot start without the first one. The first stream response may take up to 10 minutes to arrive, later ones and the resync 2 minutes.
+
+The ban database is read in full once, before the list is requested. Only the decisions without a claim in that copy are looked up again.
 
 ### Janitor
 

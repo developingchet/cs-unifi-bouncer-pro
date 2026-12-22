@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	"github.com/rs/zerolog"
 	"golang.org/x/time/rate"
@@ -81,7 +81,7 @@ func TestDecisionBlockBatchesStoreWrites(t *testing.T) {
 func TestDecisionBlockKeepsDecisionOrder(t *testing.T) {
 	b, store, _ := newBatchBouncer(t)
 	block := banBlock(1, 2)
-	block.Deleted = []*models.Decision{block.New[0]}
+	block.Deleted = []*decision.Decision{block.New[0]}
 	first, second := *block.New[0].Value, *block.New[1].Value
 
 	b.handleDecisionBlock(context.Background(), block, "stream", time.Now())
@@ -184,7 +184,7 @@ func TestDecisionBlockAppliesBansInAddressOrder(t *testing.T) {
 		}
 		return make([]error, len(jobs))
 	}
-	block := &models.DecisionsStreamResponse{}
+	block := &decision.StreamResponse{}
 	for i, ip := range []string{"203.0.113.9", "203.0.113.1", "203.0.113.9", "203.0.113.5"} {
 		d := banBlock(1, 1).New[0]
 		d.ID, d.Value = int64(i+1), &ip

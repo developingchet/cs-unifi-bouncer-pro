@@ -6,16 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
-	"github.com/developingchet/cs-unifi-bouncer-pro/internal/lapihttp"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 )
 
 // handlerTransport answers requests from a handler without a network, so a
@@ -25,9 +23,6 @@ type handlerTransport struct{ http.Handler }
 func (h handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.GotFirstResponseByte != nil {
-		trace.GotFirstResponseByte()
-	}
 	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
@@ -54,8 +49,7 @@ func (f *slowFlush) SyncDirty(ctx context.Context, _ []string) error {
 func newSynctestSession(t *testing.T, cfg config.Config) (*lapiSession, *slowFlush) {
 	t.Helper()
 	s := newLAPISessionAt(t, cfg, &fakeLAPI{}, "http://lapi.invalid")
-	s.streamBnc.APIClient.GetClient().Transport = lapihttp.StreamAllDecisions(handlerTransport{s.lapi})
-	s.lapiResyncHTTP.Transport = handlerTransport{s.lapi}
+	s.lapiHTTP.Transport = handlerTransport{s.lapi}
 	flush := &slowFlush{}
 	s.fwMgr = flush
 	return s, flush
@@ -150,13 +144,13 @@ func TestPollStreamRequestsAndRetries(t *testing.T) {
 		}
 		var requests []request
 		start := time.Now()
-		s.streamBnc.APIClient.GetClient().Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.lapiHTTP.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests = append(requests, request{time.Since(start), r.URL.Query().Get("startup") == "true"})
 			if n := len(requests); n <= 2 || n == 4 {
 				http.Error(w, `{"message":"unavailable"}`, http.StatusServiceUnavailable)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(models.DecisionsStreamResponse{})
+			_ = json.NewEncoder(w).Encode(decision.StreamResponse{})
 		})}
 		ctx, cancel := context.WithCancel(context.Background())
 		blocks := make(chan decisionBlock)

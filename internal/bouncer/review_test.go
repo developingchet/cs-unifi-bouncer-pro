@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	"github.com/rs/zerolog"
@@ -58,7 +58,7 @@ func TestReviewResyncDeleted(t *testing.T) {
 		}
 		return apply(ctx, jobs)
 	}
-	b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "resync", time.Now())
+	b.handleDecisionBlock(ctx, &decision.StreamResponse{New: []*decision.Decision{d}}, "resync", time.Now())
 	if n, _ := b.store.BanCount(); n != 0 {
 		t.Errorf("deleted decision reappeared: %d bans", n)
 	}
@@ -132,7 +132,7 @@ func TestDeletionBatchKeepsOtherOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.ResetCalls()
-	if !b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: block.New}, "stream", time.Now()) {
+	if !b.handleDecisionBlock(context.Background(), &decision.StreamResponse{Deleted: block.New}, "stream", time.Now()) {
 		t.Fatal("delete")
 	}
 	if n, _ := s.BanCount(); n != 1 || s.Calls("BanUpdate") != 2 || s.Calls("RecordEvents") != 2 {
@@ -288,7 +288,7 @@ func TestResyncSkipsDisabledIPv6(t *testing.T) {
 	v6 := banBlock(1, 1).New[0]
 	ip := "2001:db8::99"
 	v6.Value = &ip
-	passing := b.passingDecisions([]*models.Decision{v6})
+	passing := b.passingDecisions([]*decision.Decision{v6})
 	if len(passing) != 0 {
 		t.Fatalf("expected disabled IPv6 decision to be skipped by resync, got %d", len(passing))
 	}

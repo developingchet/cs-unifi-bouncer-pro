@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	"github.com/rs/zerolog"
@@ -82,7 +82,7 @@ func (l *fakeLAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("startup") == "true" {
 			since, cursor = time.Time{}, 0
 		}
-		_ = json.NewEncoder(w).Encode(models.DecisionsStreamResponse{
+		_ = json.NewEncoder(w).Encode(decision.StreamResponse{
 			New: l.selectDecisions(now, dedup, func(d *lapiDecision) bool { return d.until.After(now) && d.id > cursor }),
 			Deleted: l.selectDecisions(now, dedup, func(d *lapiDecision) bool {
 				return !d.until.After(now) && d.until.After(since)
@@ -94,8 +94,8 @@ func (l *fakeLAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (l *fakeLAPI) selectDecisions(now time.Time, dedup bool, match func(*lapiDecision) bool) []*models.Decision {
-	var out []*models.Decision
+func (l *fakeLAPI) selectDecisions(now time.Time, dedup bool, match func(*lapiDecision) bool) []*decision.Decision {
+	var out []*decision.Decision
 	for _, d := range l.decisions {
 		longer := slices.ContainsFunc(l.decisions, func(o *lapiDecision) bool {
 			return o.ip == d.ip && o.until.After(d.until)
@@ -104,7 +104,7 @@ func (l *fakeLAPI) selectDecisions(now time.Time, dedup bool, match func(*lapiDe
 			continue
 		}
 		scope, kind, duration := "Ip", "ban", d.until.Sub(now).Round(time.Second).String()
-		out = append(out, &models.Decision{ID: d.id, Value: &d.ip, Scope: &scope, Type: &kind,
+		out = append(out, &decision.Decision{ID: d.id, Value: &d.ip, Scope: &scope, Type: &kind,
 			Origin: &d.origin, Scenario: &d.scenario, Duration: &duration})
 	}
 	return out
@@ -145,9 +145,6 @@ func newLAPISessionAt(t *testing.T, cfg config.Config, lapi *fakeLAPI, lapiURL s
 	claims := banstate.New(store, fwMgr, cfg.UnifiSites, false)
 	b, err := New(&cfg, testutil.NewMockController(), store, fwMgr, claims, nopRecorder{}, zerolog.Nop())
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.initStream(); err != nil {
 		t.Fatal(err)
 	}
 	return &lapiSession{Bouncer: b, t: t, lapi: lapi, janitor: NewJanitor(store, claims, time.Hour, zerolog.Nop())}
@@ -378,7 +375,7 @@ func TestResyncKeepsDecisionStreamedWhileListing(t *testing.T) {
 	s.poll()
 	s.lapi.list = func(w http.ResponseWriter, _ *http.Request) {
 		scope, kind, ip, duration := "ip", "ban", testIP, "4h"
-		s.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{
+		s.handleDecisionBlock(context.Background(), &decision.StreamResponse{New: []*decision.Decision{
 			{ID: 77, Scope: &scope, Type: &kind, Value: &ip, Duration: &duration}}}, "stream", time.Now())
 		_, _ = w.Write([]byte(`[{"id":1,"origin":"crowdsec","scenario":"ssh-bf","scope":"Ip","type":"ban","value":"203.0.113.10","duration":"4h"}]`))
 	}
@@ -590,7 +587,7 @@ func TestResyncRestoresShortOverrideLiftedByHand(t *testing.T) {
 func TestStreamHandlesManyDecisionsPerAddress(t *testing.T) {
 	const addresses, perAddress = 700, 4
 	b, store, fwMgr := newBatchBouncer(t)
-	block := &models.DecisionsStreamResponse{}
+	block := &decision.StreamResponse{}
 	for i := range perAddress {
 		part := banBlock(1, addresses)
 		for _, d := range part.New {
@@ -617,7 +614,7 @@ func TestStreamHandlesManyDecisionsPerAddress(t *testing.T) {
 	}
 
 	last := len(block.New) - 1
-	if !b.handleDecisionBlock(ctx, &models.DecisionsStreamResponse{Deleted: block.New[:last]}, "stream", time.Now()) {
+	if !b.handleDecisionBlock(ctx, &decision.StreamResponse{Deleted: block.New[:last]}, "stream", time.Now()) {
 		t.Fatal("deletions not applied in full")
 	}
 	bans, err := store.BanList()

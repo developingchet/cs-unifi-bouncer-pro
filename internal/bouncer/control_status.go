@@ -41,7 +41,7 @@ func (c *control) syncStatus(w http.ResponseWriter, _ *http.Request) {
 	status := newSyncStatus(state, synced, time.Now())
 	if live := c.state.Load(); live != nil {
 		if store, ok := live.actions.History.(storage.Store); ok {
-			status.Freshness, err = store.Checkpoints()
+			status.Freshness, err = liveCheckpoints(store)
 			if err != nil {
 				writeJSON(w, 500, ErrorResponse{Error: "freshness unavailable"})
 				return

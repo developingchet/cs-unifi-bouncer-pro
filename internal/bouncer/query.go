@@ -67,6 +67,9 @@ func (c *control) queryStatus(w http.ResponseWriter, r *http.Request) {
 		ip = canonical
 	}
 	result, err := ReadStatus(store, ip, limit, state.actions)
+	if err == nil && result.Summary != nil {
+		result.Summary.Freshness, err = liveCheckpoints(store)
+	}
 	if err != nil {
 		c.log.Warn().Err(err).Msg("read status")
 		writeJSON(w, 500, ErrorResponse{Error: "could not read status"})

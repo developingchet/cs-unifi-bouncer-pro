@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,19 @@ func TestListenAddrsClash(t *testing.T) {
 	for _, tc := range tests {
 		if got := listenAddrsClash(tc.a, tc.b); got != tc.clash {
 			t.Errorf("listenAddrsClash(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.clash)
+		}
+	}
+}
+
+func TestLoadWarnsAboutDecisionRateLimit(t *testing.T) {
+	for limit, want := range map[string]bool{"0": false, "500": true} {
+		cfg, err := loadWith(t, map[string]string{"DECISION_RATE_LIMIT": limit})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		got := slices.ContainsFunc(cfg.DeprecationWarnings, func(w string) bool { return strings.HasPrefix(w, "DECISION_RATE_LIMIT") })
+		if got != want {
+			t.Errorf("DECISION_RATE_LIMIT=%s: warned = %v, want %v", limit, got, want)
 		}
 	}
 }
