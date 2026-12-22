@@ -73,7 +73,7 @@ func TestRemovedShardsLeaveNoMetricSeries(t *testing.T) {
 		sm := setup(t)
 		sm.fam.Shards[1].IPs.Replace(nil)
 		sm.fam.Shards[1].State = ShardStateActive
-		if err := sm.RemoveTail(); err != nil {
+		if err := sm.removeDeleted(sm.fam.Shards[1].ID, 1); err != nil {
 			t.Fatal(err)
 		}
 		if got := perShardSeries(); got != seriesPerShard {

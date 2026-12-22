@@ -67,12 +67,6 @@ func (s *dryRunStore) BanPut(string, BanEntry) error        { return nil }
 func (s *dryRunStore) BanPutMany(map[string]BanEntry) error { return nil }
 func (s *dryRunStore) BanDelete(string) error               { return nil }
 
-func (s *dryRunStore) GetGroup(name string) (*GroupRecord, error) {
-	if s.base == nil {
-		return nil, nil
-	}
-	return s.base.GetGroup(name)
-}
 func (s *dryRunStore) ListGroups() (map[string]GroupRecord, error) {
 	if s.base == nil {
 		return map[string]GroupRecord{}, nil

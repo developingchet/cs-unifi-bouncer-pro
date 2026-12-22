@@ -79,7 +79,7 @@ func TestStagedPolicyKeptWhenItIsTheOnlyCoverage(t *testing.T) {
 	}
 	f.ctrl.SetError("CreateZonePolicy", errors.New("controller unavailable"))
 
-	if err := f.zm.EnsurePolicies(ctx, testSite, f.shard, nil); !IsShardProvisionError(err) {
+	if err := f.zm.EnsurePolicies(ctx, testSite, f.shard, nil); !isProvisionFailure(err) {
 		t.Fatalf("EnsurePolicies error = %v, want a shard provisioning failure", err)
 	}
 	if names := f.policyNames(t); len(names) != 1 || names[0] != staged.Name {

@@ -14,7 +14,7 @@ import (
 // recordMembers returns the sorted members the group record of name holds.
 func recordMembers(t *testing.T, store *testutil.MockStore, name string) []string {
 	t.Helper()
-	rec, err := store.GetGroup(cacheKey(testSite, name))
+	rec, err := groupRecord(store, cacheKey(testSite, name))
 	if err != nil || rec == nil {
 		t.Fatalf("group record %s = %v, %v", name, rec, err)
 	}
@@ -125,7 +125,7 @@ func TestShardRecordsSavedForRecovery(t *testing.T) {
 			}
 
 			// The controller list loses its members while the bouncer is down.
-			rec, _ := store.GetGroup(cacheKey(testSite, name))
+			rec, _ := groupRecord(store, cacheKey(testSite, name))
 			ctrl.SetGroups(testSite, []controller.FirewallGroup{{
 				ID: rec.UnifiID, Name: name, GroupType: "address-group", GroupMembers: []string{TMLPlaceholderV4},
 			}})
@@ -133,7 +133,7 @@ func TestShardRecordsSavedForRecovery(t *testing.T) {
 			if err := restarted.EnsureShards(ctx); err != nil {
 				t.Fatal(err)
 			}
-			got := restarted.AllMembers()
+			got := shardMembers(restarted)
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
 				t.Errorf("restored members = %v, want %v", got, want)

@@ -434,18 +434,6 @@ func (sm *ShardManager) Len() int {
 	return len(sm.fam.ipOwner)
 }
 
-// AllMembers returns all IPs across all shards.
-func (sm *ShardManager) AllMembers() []string {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	family := sm.fam
-	var all []string
-	for _, s := range family.Shards {
-		all = append(all, s.IPs.Members()...)
-	}
-	return all
-}
-
 // GroupRefs returns Active group IDs paired with their actual shard indices.
 // Pending and Draining shards must not receive new policies.
 func (sm *ShardManager) GroupRefs() []GroupRef {

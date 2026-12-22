@@ -64,10 +64,3 @@ func provisionFailure(failed []error) error {
 	}
 	return &ShardProvisionError{Errs: failed}
 }
-
-// IsShardProvisionError reports whether err only concerns individual shards
-// that are already scheduled for retry.
-func IsShardProvisionError(err error) bool {
-	var spe *ShardProvisionError
-	return errors.As(err, &spe)
-}

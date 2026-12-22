@@ -63,16 +63,9 @@ func NewBboltStore(dataDir string, log zerolog.Logger, maxEvents int) (Store, er
 // normally the running bouncer, holds the database lock.
 var ErrDatabaseLocked = errors.New("database is locked by another process")
 
-// NewBboltStoreReadOnly opens an existing bbolt database in read-only mode.
-// It does not create the file or buckets. While the daemon holds its exclusive
-// lock the open fails with ErrDatabaseLocked.
-func NewBboltStoreReadOnly(dataDir string) (Store, error) {
-	return OpenBboltFileReadOnlyTimeout(filepath.Join(dataDir, "bouncer.db"), 3*time.Second)
-}
-
 // NewBboltStoreReadOnlyTimeout opens an existing bbolt database in read-only
-// mode, failing with ErrDatabaseLocked if the file lock is not acquired within
-// timeout.
+// mode, without creating the file or buckets. It fails with ErrDatabaseLocked if
+// the file lock is not acquired within timeout.
 func NewBboltStoreReadOnlyTimeout(dataDir string, timeout time.Duration) (Store, error) {
 	return OpenBboltFileReadOnlyTimeout(filepath.Join(dataDir, "bouncer.db"), timeout)
 }
@@ -244,26 +237,6 @@ func (s *bboltStore) BanKeys() (map[string]struct{}, error) {
 }
 
 // ---- Group cache -----------------------------------------------------------
-
-func (s *bboltStore) GetGroup(name string) (*GroupRecord, error) {
-	var rec GroupRecord
-	var found bool
-	err := s.db.View(func(tx *bolt.Tx) error {
-		v := tx.Bucket([]byte(bucketGroups)).Get([]byte(name))
-		if v == nil {
-			return nil
-		}
-		found = true
-		return msgpack.Unmarshal(v, &rec)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, nil
-	}
-	return &rec, nil
-}
 
 func (s *bboltStore) SetGroup(name string, rec GroupRecord) error {
 	rec.UpdatedAt = time.Now().UTC()

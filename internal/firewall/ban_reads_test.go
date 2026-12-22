@@ -89,7 +89,7 @@ func TestReconcileReadsBanDatabaseOnce(t *testing.T) {
 	for _, site := range []string{"site-a", "site-c"} {
 		sm := m.v4Mgrs[site]
 		if sm.Len() != len(banned) || sm.Contains("203.0.113.9") {
-			t.Errorf("%s holds %v after reconcile, want %v", site, sm.AllMembers(), banned)
+			t.Errorf("%s holds %v after reconcile, want %v", site, shardMembers(sm), banned)
 		}
 	}
 }

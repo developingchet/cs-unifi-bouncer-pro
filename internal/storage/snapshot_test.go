@@ -21,7 +21,7 @@ func TestReadOnlyOpenOfLockedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := NewBboltStoreReadOnly(dir); !errors.Is(err, ErrDatabaseLocked) {
+	if _, err := NewBboltStoreReadOnlyTimeout(dir, 100*time.Millisecond); !errors.Is(err, ErrDatabaseLocked) {
 		t.Fatalf("read-only open while locked: err = %v, want ErrDatabaseLocked", err)
 	}
 

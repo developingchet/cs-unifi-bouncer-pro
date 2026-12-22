@@ -170,20 +170,6 @@ func (m *MockStore) BanKeys() (map[string]struct{}, error) {
 
 // --- Group cache ------------------------------------------------------------
 
-func (m *MockStore) GetGroup(name string) (*storage.GroupRecord, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.check("GetGroup"); err != nil {
-		return nil, err
-	}
-	rec, ok := m.groups[name]
-	if !ok {
-		return nil, nil
-	}
-	cp := rec
-	return &cp, nil
-}
-
 func (m *MockStore) SetGroup(name string, rec storage.GroupRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

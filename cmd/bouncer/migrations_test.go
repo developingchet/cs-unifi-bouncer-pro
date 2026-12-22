@@ -100,8 +100,8 @@ func TestUpgradeFrom1x(t *testing.T) {
 	if entry, err := store.BanGet(feedBan); err != nil || entry == nil || !entry.Claims[feedKey].Equal(expiry) || len(entry.Claims) != 1 {
 		t.Fatalf("feed ban after upgrade = %+v, %v; want claim %s", entry, err, feedKey)
 	}
-	if rec, err := store.GetGroup(upgradeSite + "\x00" + upgradeGroup); err != nil || rec == nil || rec.UnifiID != "group-1" {
-		t.Fatalf("group record after upgrade = %+v, %v", rec, err)
+	if groups, err := store.ListGroups(); err != nil || groups[upgradeSite+"\x00"+upgradeGroup].UnifiID != "group-1" {
+		t.Fatalf("group records after upgrade = %+v, %v", groups, err)
 	}
 	if rec, err := store.GetPolicy(upgradeSite + "\x00" + upgradePolicy); err != nil || rec == nil || rec.UnifiID != "rule-1" {
 		t.Fatalf("policy record after upgrade = %+v, %v", rec, err)
@@ -182,8 +182,8 @@ func TestRollbackLeavesNoUnexpirableBans(t *testing.T) {
 			t.Fatalf("%s after the second upgrade = %+v, %v; want a legacy claim ending %v", ip, entry, err, want.ExpiresAt)
 		}
 	}
-	if rec, err := store.GetGroup(upgradeSite + "\x00crowdsec-block-v4-9"); err != nil || rec == nil || rec.UnifiID != "group-9" {
-		t.Fatalf("group record written by 1.x = %+v, %v; want it under its site-scoped key", rec, err)
+	if groups, err := store.ListGroups(); err != nil || groups[upgradeSite+"\x00crowdsec-block-v4-9"].UnifiID != "group-9" {
+		t.Fatalf("group records = %+v, %v; want the one written by 1.x under its site-scoped key", groups, err)
 	}
 
 	fw := &unbanRecorder{}

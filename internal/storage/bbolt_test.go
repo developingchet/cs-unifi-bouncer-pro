@@ -133,9 +133,10 @@ func TestSetGroupStampsUpdatedAt(t *testing.T) {
 	if err := s.SetGroup("crowdsec-block-v4-0", GroupRecord{UnifiID: "g0"}); err != nil {
 		t.Fatalf("SetGroup: %v", err)
 	}
-	rec, err := s.GetGroup("crowdsec-block-v4-0")
-	if err != nil || rec == nil {
-		t.Fatalf("GetGroup: %v, %v", rec, err)
+	groups, err := s.ListGroups()
+	rec, ok := groups["crowdsec-block-v4-0"]
+	if err != nil || !ok {
+		t.Fatalf("ListGroups = %+v, %v", groups, err)
 	}
 	if rec.UpdatedAt.Before(before) {
 		t.Fatalf("UpdatedAt = %v, want a time after %v", rec.UpdatedAt, before)
@@ -182,9 +183,10 @@ func TestGroupCRUD(t *testing.T) {
 	if err := s.SetGroup("crowdsec-block-v4-0", rec); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.GetGroup("crowdsec-block-v4-0")
-	if err != nil || got == nil {
-		t.Fatalf("GetGroup: err=%v, got=%v", err, got)
+	groups, err := s.ListGroups()
+	got, ok := groups["crowdsec-block-v4-0"]
+	if err != nil || !ok {
+		t.Fatalf("ListGroups = %+v, %v", groups, err)
 	}
 	if got.UnifiID != rec.UnifiID {
 		t.Errorf("UnifiID mismatch: got %s want %s", got.UnifiID, rec.UnifiID)
@@ -192,9 +194,8 @@ func TestGroupCRUD(t *testing.T) {
 	if err := s.DeleteGroup("crowdsec-block-v4-0"); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = s.GetGroup("crowdsec-block-v4-0")
-	if got != nil {
-		t.Error("group should be deleted")
+	if groups, err := s.ListGroups(); err != nil || len(groups) != 0 {
+		t.Errorf("groups after the delete = %+v, %v; want none", groups, err)
 	}
 }
 
