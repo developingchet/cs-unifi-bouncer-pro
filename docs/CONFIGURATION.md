@@ -403,7 +403,7 @@ Zone names in `CLOUDFLARE_ZONE_PAIRS` are resolved independently of `ZONE_PAIRS`
 | `CROWDSEC_LAPI_ALLOW_HTTP` | `false` | No | Required for non-loopback HTTP; use only on a trusted local network |
 | `CROWDSEC_ORIGINS` | — | No | Comma-separated allowed decision origins. Empty = all origins accepted. Example: `crowdsec,lists` |
 | `CROWDSEC_POLL_INTERVAL` | `30s` | No | How often to poll the LAPI stream for new decisions. The bouncer asks for every decision on an address, not only the longest one, so an address stays banned while any accepted decision on it is active. A CrowdSec LAPI before 1.4.2 always sends only the longest one per address; with it the resync below finds the others. |
-| `CROWDSEC_RESYNC_INTERVAL` | `1h` | No | How often every active decision is re-read from the LAPI (`GET /v1/decisions`) to apply bans the stream skipped and lift bans whose decision is gone. The LAPI stream can miss a decision created in the same second as a poll until the bouncer restarts, and a deletion when something else reads the decisions with the bouncer's key between two polls; this recovers both. Nothing is lifted when the list cannot be read in full, and an empty list is acted on only when the next resync finds it empty too. `0` disables; otherwise minimum `5m`. Not run in `DRY_RUN`. |
+| `CROWDSEC_RESYNC_INTERVAL` | `1h` | No | How often every active decision is re-read from the LAPI (`GET /v1/decisions`) to apply bans the stream skipped and lift bans whose decision is gone. The LAPI stream can miss a decision created in the same second as a poll until the bouncer restarts, and a deletion when something else reads the decisions with the bouncer's key between two polls; this recovers both. An answer of the stream that breaks off is followed by such a re-read within a minute. Nothing is lifted when the list cannot be read in full, and an empty list is acted on only when the next resync finds it empty too. `0` disables; otherwise minimum `5m`. Not run in `DRY_RUN`. |
 | `LAPI_METRICS_PUSH_INTERVAL` | `30m` | No | Interval for pushing metrics to LAPI `/v1/usage-metrics`; `0` disables; minimum enforced value is `10m`; negative values are rejected |
 
 ---
@@ -624,7 +624,7 @@ BLOCK_WHITELIST=203.0.113.10
 
 ### What is reported
 
-A report holds the address, one or more AbuseIPDB categories derived from the scenario name, the comment `CrowdSec detection | scenario: ssh-bf`, and the time of the ban if it is more than a minute old. No log lines, host names or addresses of yours are sent. With `ABUSEIPDB_REPORT_MANUAL=true`, a reason given with `cscli decisions add --reason` appears in the comment; the one `cscli` generates names your machine and is replaced by `manual decision`.
+A report holds the address, one or more AbuseIPDB categories derived from the scenario name, the comment `CrowdSec detection | scenario: ssh-bf`, and the time the bouncer received the ban if that is more than a minute ago. No log lines, host names or addresses of yours are sent. With `ABUSEIPDB_REPORT_MANUAL=true`, a reason given with `cscli decisions add --reason` appears in the comment; the one `cscli` generates names your machine and is replaced by `manual decision`.
 
 These are never reported:
 
@@ -638,9 +638,9 @@ These are never reported:
 
 ### When reports are sent
 
-The bans that exist when reporting is turned on for the first time are not reported. Later bans are, including those CrowdSec made while the bouncer was stopped, if they are still active when it starts.
+The bans that exist when reporting is turned on are not reported, and neither are bans the settings excluded when they were made, if you relax those settings later. Later bans are reported, including those CrowdSec made while the bouncer was stopped, if they are still active when it starts. After more than 24 hours without the bouncer or with reporting off, the bans made meanwhile are not reported, because CrowdSec does not say when it made them.
 
-Reports wait in a queue in `DATA_DIR/abuseipdb.db` and are sent one at a time. An address is reported at most once in 24 hours. A report that has waited 24 hours is dropped. Sending pauses until 00:00 UTC when the daily limit is used up, for as long as AbuseIPDB asks when it answers with a rate limit, for an hour when it rejects the key, and for up to 30 minutes at a time while it cannot be reached. Blocking never waits for reporting, and an unusable `abuseipdb.db` turns only reporting off.
+Reports wait in a queue in `DATA_DIR/abuseipdb.db` and are sent one at a time. An address is reported at most once in 24 hours. A report that has waited 24 hours is dropped, and so is one whose decision is deleted in CrowdSec before it was sent. Sending pauses until 00:00 UTC when the daily limit is used up, for as long as AbuseIPDB asks when it answers with a rate limit, for an hour when it rejects the key, and for up to 30 minutes at a time while it cannot be reached. Blocking never waits for reporting, and an unusable `abuseipdb.db` turns only reporting off.
 
 Deleting `abuseipdb.db` while the bouncer is stopped resets the quota count and the cooldowns, and the next start again begins with the bans it does not know.
 
@@ -651,7 +651,7 @@ docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro status reports
 docker exec cs-unifi-bouncer-pro /cs-unifi-bouncer-pro unreport 203.0.113.42
 ```
 
-`status reports` shows the queue, the quota, the last accepted report and the reason for a pause (`--json` for the raw answer). `unreport` withdraws a queued report and deletes every report your AbuseIPDB account made about the address, including those other programs sent with it. It does not lift the ban, and a later decision about the address is reported again unless a whitelist covers it.
+`status reports` shows the queue, the quota, the last accepted report and the reason for a pause (`--json` for the raw answer). `unreport` withdraws a queued report and deletes every report your AbuseIPDB account made about the address, including those other programs sent with it. It does not lift the ban, and a decision made more than 24 hours after the last report about the address is reported again unless a whitelist covers it. Deleting a decision in CrowdSec does not delete a report that was already sent.
 
 ---
 

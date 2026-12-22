@@ -29,8 +29,12 @@ func (d *dryRun) record(b block) {
 		if _, ok := d.handled[c.key]; ok {
 			continue
 		}
-		d.handled[c.key] = latest(c.endsAt, b.at.Add(minHandledTime))
+		d.handled[c.key] = forgetAt(c, b.at)
 		if baseline {
+			continue
+		}
+		if c.skip != "" {
+			skippedTotal.WithLabelValues(c.skip).Inc()
 			continue
 		}
 		if d.cooldowns[c.addr].After(b.at) {

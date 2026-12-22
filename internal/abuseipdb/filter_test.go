@@ -15,26 +15,12 @@ func detection(value string) Decision {
 	}
 }
 
-func TestFilterLocal(t *testing.T) {
-	tests := []struct {
-		origin string
-		manual bool
-		want   bool
-	}{
-		{"crowdsec", false, true},
-		{"cscli", false, false},
-		{"cscli", true, true},
-		{"CAPI", true, false},
-		{"lists", true, false},
-		{"lists:firehol", true, false},
-		{"Crowdsec", true, false},
-		{"", true, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.origin+"/"+strconv.FormatBool(tt.manual), func(t *testing.T) {
-			f := newFilter(Config{ReportManual: tt.manual})
-			wantEqual(t, "local", f.local(&Decision{Origin: tt.origin}), tt.want)
-		})
+func TestLocalOrigin(t *testing.T) {
+	for origin, want := range map[string]bool{
+		"crowdsec": true, "cscli": true,
+		"cscli-import": false, "CAPI": false, "lists": false, "lists:firehol": false, "Crowdsec": false, "": false,
+	} {
+		t.Run(origin, func(t *testing.T) { wantEqual(t, "local", LocalOrigin(origin), want) })
 	}
 }
 
@@ -63,6 +49,7 @@ func TestFilterAdmit(t *testing.T) {
 	}{
 		{"detection", detection("198.51.100.1"), ""},
 		{"type in another case", with(func(d *Decision) { d.Type = "Ban" }), ""},
+		{"manual ban", with(func(d *Decision) { d.Origin = "cscli" }), skipManual},
 		{"captcha", with(func(d *Decision) { d.Type = "captcha" }), skipType},
 		{"scope in another case", with(func(d *Decision) { d.Scope = "IP" }), ""},
 		{"range scope", with(func(d *Decision) { d.Scope = "Range" }), skipScope},
@@ -95,8 +82,9 @@ func TestFilterAdmit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, reason := newFilter(cfg).admit(&tt.d, testStart)
+			c, reason := newFilter(cfg).admit(&tt.d, testStart)
 			wantEqual(t, "reason", reason, tt.want)
+			wantEqual(t, "candidate's reason", c.skip != "" || c.key == "", tt.want != "")
 		})
 	}
 }
@@ -118,7 +106,10 @@ func TestFilterAdmit_Candidate(t *testing.T) {
 
 	d.UUID = "7b1c"
 	c, _ = newFilter(Config{ReportManual: true}).admit(&d, testStart)
-	wantEqual(t, "key", c.key, "uuid:7b1c")
+	wantEqual(t, "key with a UUID as well", c.key, "id:7:198.51.100.1")
+	d.ID = 0
+	c, _ = newFilter(Config{ReportManual: true}).admit(&d, testStart)
+	wantEqual(t, "key without an ID", c.key, "uuid:7b1c")
 }
 
 func TestFilterRecheck_ManualReportingTurnedOff(t *testing.T) {

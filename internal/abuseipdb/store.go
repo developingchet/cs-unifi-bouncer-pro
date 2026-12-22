@@ -34,6 +34,14 @@ const (
 	// minHandledTime is how long a handled decision is remembered at least,
 	// which covers decisions that are short or carry no usable duration.
 	minHandledTime = 24 * time.Hour
+	// handledMargin is how long a handled decision is remembered past its end.
+	// The LAPI rounds the time that is left, and a list answered just before
+	// the end of a ban may be processed after it.
+	handledMargin = time.Hour
+	// maxGap is how long reporting may have been off for the bans made meanwhile
+	// to be reported. The LAPI does not say when a decision was made, and a
+	// report of an older one would carry a date that is wrong by days.
+	maxGap = 24 * time.Hour
 	// sendLease keeps a report whose outcome was never recorded, because the
 	// process died while it was sent, from being sent again in a restart loop.
 	sendLease = 5 * time.Minute
@@ -54,6 +62,7 @@ var (
 
 	keyToday       = []byte("today")
 	keyBaseline    = []byte("baseline_at")
+	keySeen        = []byte("seen_at") // when reporting last ran
 	keyPause       = []byte("pause")
 	keyLastSuccess = []byte("last_success")
 	keyLastError   = []byte("last_error")
@@ -69,9 +78,11 @@ var errUnchanged = errors.New("nothing to write")
 
 // queueEntry is a report that waits to be sent.
 type queueEntry struct {
+	Key        string    `json:"key"` // decision key
 	Scenario   string    `json:"scenario"`
 	Manual     bool      `json:"manual,omitempty"`
 	ReceivedAt time.Time `json:"received_at"`
+	EndsAt     time.Time `json:"ends_at"`             // when the decision runs out
 	NotBefore  time.Time `json:"not_before,omitzero"` // end of the lease of an interrupted send
 }
 
@@ -156,6 +167,26 @@ func (s *store) resume(now time.Time, dailyLimit int) (pause, error) {
 	return p, err
 }
 
+// forgetBaseline makes the next snapshot a new baseline when reporting has not
+// run for longer than maxGap before now. It reports whether it did.
+func (s *store) forgetBaseline(now time.Time) (bool, error) {
+	var forgot bool
+	err := s.update(func(tx *bolt.Tx) error {
+		meta := tx.Bucket(bucketMeta)
+		if meta.Get(keyBaseline) == nil || now.Sub(getTime(meta, keySeen)) <= maxGap {
+			return errUnchanged
+		}
+		forgot = true
+		return meta.Delete(keyBaseline)
+	})
+	return forgot && err == nil, err
+}
+
+// seen records that reporting runs.
+func (s *store) seen(now time.Time) error {
+	return s.update(func(tx *bolt.Tx) error { return putTime(tx.Bucket(bucketMeta), keySeen, now) })
+}
+
 func (s *store) baselineDone() (bool, error) {
 	var done bool
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -200,6 +231,8 @@ func (s *store) enqueue(candidates []candidate, at, now time.Time) (map[string]i
 			}
 			addr := []byte(c.addr.String())
 			switch {
+			case c.skip != "":
+				skipped[c.skip]++
 			case coolingDown(tx, addr, now):
 				skipped[skipCooldown]++
 			case queue.Get(addr) != nil:
@@ -208,7 +241,7 @@ func (s *store) enqueue(candidates []candidate, at, now time.Time) (map[string]i
 				skipped[skipQueueFull]++
 				continue
 			default:
-				entry := queueEntry{Scenario: c.scenario, Manual: c.manual, ReceivedAt: at}
+				entry := queueEntry{Key: c.key, Scenario: c.scenario, Manual: c.manual, ReceivedAt: at, EndsAt: c.endsAt}
 				if err := putJSON(queue, addr, entry); err != nil {
 					return err
 				}
@@ -228,6 +261,38 @@ func (s *store) enqueue(candidates []candidate, at, now time.Time) (map[string]i
 		return nil, err
 	}
 	return skipped, nil
+}
+
+// withdrawEnded removes the queued reports whose decision ended before its time,
+// by what the LAPI said at the given time: someone lifted the ban, so it was
+// probably a mistake. A report of a decision that ran its course stays. It
+// returns how many were removed.
+func (s *store) withdrawEnded(ended func(decisionKey string) bool, at time.Time) (int, error) {
+	withdrawn := 0
+	err := s.update(func(tx *bolt.Tx) error {
+		queue := tx.Bucket(bucketQueue)
+		var remove [][]byte
+		err := queue.ForEach(func(key, value []byte) error {
+			_, entry, err := decodeEntry(key, value)
+			// A report queued after the LAPI answered is not covered by the answer.
+			if err == nil && entry.ReceivedAt.Before(at) && entry.EndsAt.After(at.Add(durationSlack)) && ended(entry.Key) {
+				remove = append(remove, key)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(remove) == 0 {
+			return errUnchanged
+		}
+		withdrawn = len(remove)
+		return deleteKeys(queue, remove)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return withdrawn, nil
 }
 
 // reservation is the result of store.reserve.
@@ -505,7 +570,13 @@ func decodeEntry(key, value []byte) (netip.Addr, queueEntry, error) {
 func expired(e queueEntry, now time.Time) bool { return now.Sub(e.ReceivedAt) > maxReportAge }
 
 func putHandled(tx *bolt.Tx, c candidate, at time.Time) error {
-	return putTime(tx.Bucket(bucketHandled), []byte(c.key), latest(c.endsAt, at.Add(minHandledTime)))
+	return putTime(tx.Bucket(bucketHandled), []byte(c.key), forgetAt(c, at))
+}
+
+// forgetAt returns until when a decision received at the given time is
+// remembered as handled.
+func forgetAt(c candidate, at time.Time) time.Time {
+	return latest(c.endsAt, at.Add(minHandledTime)).Add(handledMargin)
 }
 
 // coolingDown reports whether the cooldown of an address is running. One that

@@ -21,10 +21,17 @@ type submission struct {
 	snapshot  bool
 }
 
-type recordingReporter struct{ calls []submission }
+type recordingReporter struct {
+	calls []submission
+	ended []submission
+}
 
 func (r *recordingReporter) Submit(decisions []abuseipdb.Decision, at time.Time, snapshot bool) {
 	r.calls = append(r.calls, submission{decisions, at, snapshot})
+}
+
+func (r *recordingReporter) Ended(decisions []abuseipdb.Decision, at time.Time) {
+	r.ended = append(r.ended, submission{decisions: decisions, at: at})
 }
 
 func (r *recordingReporter) values(call int) string {
@@ -65,7 +72,7 @@ func TestStreamSubmitsLocalDecisionsForReporting(t *testing.T) {
 	}}, at}
 	stream <- decisionBlock{&decision.StreamResponse{
 		New:     []*decision.Decision{listedDecision(4, "crowdsec", "203.0.113.4")},
-		Deleted: []*decision.Decision{listedDecision(1, "crowdsec", "203.0.113.1")},
+		Deleted: []*decision.Decision{listedDecision(1, "crowdsec", "203.0.113.1"), listedDecision(2, "CAPI", "203.0.113.2")},
 	}, at.Add(time.Minute)}
 	runErr <- errors.New("lapi gone")
 	<-done
@@ -78,6 +85,10 @@ func TestStreamSubmitsLocalDecisionsForReporting(t *testing.T) {
 	}
 	if got := reporter.values(1); got != "203.0.113.4" || reporter.calls[1].snapshot {
 		t.Errorf("second submission = %q %+v, want only the new decision", got, reporter.calls[1])
+	}
+	if len(reporter.ended) != 1 || len(reporter.ended[0].decisions) != 1 || reporter.ended[0].decisions[0].ID != 1 ||
+		!reporter.ended[0].at.Equal(at.Add(time.Minute)) {
+		t.Errorf("ended decisions = %+v, want the local one of the second block", reporter.ended)
 	}
 	want := abuseipdb.Decision{ID: 1, UUID: "u203.0.113.1", Origin: "crowdsec", Scenario: "crowdsecurity/ssh-bf",
 		Scope: "Ip", Type: "ban", Value: "203.0.113.1", Duration: "4h"}

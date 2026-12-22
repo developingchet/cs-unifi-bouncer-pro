@@ -93,8 +93,10 @@ func TestPrune(t *testing.T) {
 		dropped, handled, cooldown, queued int
 	}{
 		{minHandledTime - time.Second, 0, 2, 1, 1},
-		{minHandledTime + time.Second, 1, 1, 0, 0},
-		{72 * time.Hour, 0, 0, 0, 0},
+		{minHandledTime + time.Second, 1, 2, 0, 0},
+		{minHandledTime + handledMargin, 0, 1, 0, 0},
+		{72 * time.Hour, 0, 1, 0, 0},
+		{72*time.Hour + handledMargin, 0, 0, 0, 0},
 	} {
 		dropped, err := s.prune(testStart.Add(step.after))
 		if err != nil {
