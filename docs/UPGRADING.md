@@ -1,6 +1,6 @@
 # Upgrading
 
-## Unreleased
+## From 2.6 to 2.7
 
 - A feed that covers more than 25% of the IPv4 address space is refused and its previous bans stay. If you import a list of very large countries, raise `BLOCKLIST_MAX_COVERAGE`; the refused fetch logs the share the feed covers.
 - Multicast, `0.0.0.0/8`, `240.0.0.0/4` and other reserved ranges are treated like private ones and are never banned. Stored bans on them are lifted at the next start.
