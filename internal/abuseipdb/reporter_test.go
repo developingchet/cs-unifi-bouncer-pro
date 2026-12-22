@@ -394,9 +394,6 @@ func TestSend_FiltersApplyAgain(t *testing.T) {
 		reason string
 	}{
 		{"whitelist", func(c *Config) { c.Whitelist = []netip.Prefix{netip.MustParsePrefix(addrA + "/32")} }, skipWhitelisted},
-		{"protected", func(c *Config) {
-			c.Protected = func(addr netip.Addr) bool { return addr.String() == addrA }
-		}, skipProtected},
 		{"scenario", func(c *Config) { c.ScenarioExclude = []string{"ssh"} }, skipScenario},
 	}
 	for _, tt := range tests {

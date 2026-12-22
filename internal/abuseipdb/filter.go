@@ -24,7 +24,7 @@ const (
 	skipAddress     = "invalid_address"
 	skipPrivate     = "private_address"
 	skipWhitelisted = "whitelisted"
-	skipProtected   = "protected"
+	skipCloudflare  = "cloudflare"
 	skipScenario    = "scenario_excluded"
 	skipDuration    = "min_duration"
 	skipManual      = "manual_disabled"
@@ -47,7 +47,9 @@ const durationSlack = time.Minute
 // SYN floods, TCP without a completed handshake), which rules out port scans
 // read from firewall logs, and an impossible travel alert is about a user's
 // sign-ins rather than an attack from the address.
-var alwaysExcluded = []string{"scan-multi_ports", "udp-flood", "impossible-travel", "impossible_travel"}
+var alwaysExcluded = []string{
+	"scan-multi_ports", "udp-flood", "udp_flood", "syn-flood", "syn_flood", "impossible-travel", "impossible_travel",
+}
 
 // privateRanges are the private and reserved ranges that are never reported.
 // The documentation ranges (RFC 5737, RFC 3849) are deliberately not listed:
@@ -68,8 +70,50 @@ var privateRanges = []netip.Prefix{
 	netip.MustParsePrefix("::1/128"),        // IPv6 loopback
 	netip.MustParsePrefix("fe80::/10"),      // IPv6 link-local
 	netip.MustParsePrefix("fc00::/7"),       // IPv6 unique local (RFC 4193)
+	netip.MustParsePrefix("fec0::/10"),      // IPv6 site-local (RFC 3879)
 	netip.MustParsePrefix("ff00::/8"),       // IPv6 multicast
+	netip.MustParsePrefix("100::/64"),       // discard-only (RFC 6666)
+	// These embed an IPv4 address, which may be a private one.
+	netip.MustParsePrefix("::/96"),          // IPv4-compatible (RFC 4291)
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 (RFC 6052)
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local NAT64 (RFC 8215)
+	netip.MustParsePrefix("2001::/32"),      // Teredo (RFC 4380)
+	netip.MustParsePrefix("2002::/16"),      // 6to4 (RFC 3056)
 }
+
+// cloudflareRanges are the addresses Cloudflare publishes for its proxy
+// (https://www.cloudflare.com/ips/). A web server behind it that does not
+// restore the visitor's address makes CrowdSec ban the proxy, and reporting
+// that would accuse Cloudflare of the visitor's attack.
+var cloudflareRanges = []netip.Prefix{
+	netip.MustParsePrefix("173.245.48.0/20"),
+	netip.MustParsePrefix("103.21.244.0/22"),
+	netip.MustParsePrefix("103.22.200.0/22"),
+	netip.MustParsePrefix("103.31.4.0/22"),
+	netip.MustParsePrefix("141.101.64.0/18"),
+	netip.MustParsePrefix("108.162.192.0/18"),
+	netip.MustParsePrefix("190.93.240.0/20"),
+	netip.MustParsePrefix("188.114.96.0/20"),
+	netip.MustParsePrefix("197.234.240.0/22"),
+	netip.MustParsePrefix("198.41.128.0/17"),
+	netip.MustParsePrefix("162.158.0.0/15"),
+	netip.MustParsePrefix("104.16.0.0/13"),
+	netip.MustParsePrefix("104.24.0.0/14"),
+	netip.MustParsePrefix("172.64.0.0/13"),
+	netip.MustParsePrefix("131.0.72.0/22"),
+	netip.MustParsePrefix("2400:cb00::/32"),
+	netip.MustParsePrefix("2606:4700::/32"),
+	netip.MustParsePrefix("2803:f800::/32"),
+	netip.MustParsePrefix("2405:b500::/32"),
+	netip.MustParsePrefix("2405:8100::/32"),
+	netip.MustParsePrefix("2a06:98c0::/29"),
+	netip.MustParsePrefix("2c0f:f248::/32"),
+}
+
+// LocalOrigin reports whether the LAPI gives origin to decisions made by this
+// CrowdSec installation, the only ones that may be reported. Submit ignores all
+// others, so a caller need not convert them.
+func LocalOrigin(origin string) bool { return origin == originDetection || origin == originManual }
 
 // Decision is a CrowdSec LAPI decision.
 type Decision struct {
@@ -107,7 +151,6 @@ func decisionKey(d *Decision, addr netip.Addr) string {
 type filter struct {
 	manual      bool
 	whitelist   []netip.Prefix
-	protected   func(netip.Addr) bool
 	minDuration time.Duration
 	exclude     []string
 }
@@ -115,7 +158,6 @@ type filter struct {
 func newFilter(cfg Config) *filter {
 	f := &filter{
 		manual:      cfg.ReportManual,
-		protected:   cfg.Protected,
 		minDuration: cfg.MinDuration,
 		exclude:     slices.Clone(alwaysExcluded),
 	}
@@ -184,10 +226,10 @@ func (f *filter) recheck(addr netip.Addr, scenario string, manual bool) string {
 		return skipPrivate
 	case slices.ContainsFunc(f.whitelist, contains):
 		return skipWhitelisted
+	case slices.ContainsFunc(cloudflareRanges, contains):
+		return skipCloudflare
 	case f.scenarioExcluded(scenario):
 		return skipScenario
-	case f.protected != nil && f.protected(addr):
-		return skipProtected
 	}
 	return ""
 }

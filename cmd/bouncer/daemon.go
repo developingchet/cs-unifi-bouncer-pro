@@ -151,6 +151,14 @@ func serveDaemon(parent context.Context, signals chan os.Signal) error {
 	if err != nil {
 		return err
 	}
+	reporter, err := openReporter(cfg, notifier, log)
+	if err != nil {
+		return err
+	}
+	if reporter != nil {
+		workers.Go(func() { runReporter(ctx, reporter, notifier, log) })
+		health.EnableReports(reporter)
+	}
 	health.EnableControl(actions, reconcilesOpen.Load)
 
 	recorder, recorderDone, err := newMetricsRecorder(ctx, cfg, log)
@@ -161,6 +169,9 @@ func serveDaemon(parent context.Context, signals chan os.Signal) error {
 	bnc, err := bouncer.New(cfg, ctrl, store, fwMgr, claims, recorder, log)
 	if err != nil {
 		return fmt.Errorf("build bouncer: %w", err)
+	}
+	if reporter != nil {
+		bnc.Reporter = reporter
 	}
 
 	if len(cfg.BlocklistURLs) > 0 || cfg.AbuseIPDBURL() != "" {
@@ -173,6 +184,7 @@ func serveDaemon(parent context.Context, signals chan os.Signal) error {
 			blMgr.IPv6Disabled = !cfg.FirewallEnableIPv6
 			blMgr.SetMinPrefixes(cfg.BlocklistMinPrefixV4, cfg.BlocklistMinPrefixV6)
 			blMgr.SetMaxCoverage(cfg.BlocklistMaxCoverage)
+			blMgr.OnRefused = func(r blocklist.Refusal) { fireFeedRefused(notifier, r) }
 			workers.Go(func() { blMgr.Run(ctx) })
 		}
 		if feed := abuseIPDBFeed(cfg); feed.URL != "" {
@@ -180,6 +192,7 @@ func serveDaemon(parent context.Context, signals chan os.Signal) error {
 			abMgr.IPv6Disabled = !cfg.FirewallEnableIPv6
 			abMgr.SetMinPrefixes(cfg.BlocklistMinPrefixV4, cfg.BlocklistMinPrefixV6)
 			abMgr.SetMaxCoverage(cfg.BlocklistMaxCoverage)
+			abMgr.OnRefused = func(r blocklist.Refusal) { fireFeedRefused(notifier, r) }
 			workers.Go(func() { abMgr.Run(ctx) })
 		}
 	}

@@ -23,6 +23,8 @@ const (
 	ControlUnbanPath     = "/control/unban"
 	ControlReconcilePath = "/control/reconcile"
 	SyncStatusPath       = "/status/sync"
+	ControlUnreportPath  = "/control/unreport"
+	ReportStatusPath     = "/status/reports"
 )
 
 const (
@@ -83,6 +85,7 @@ type controlState struct {
 // control serves the control and sync status endpoints.
 type control struct {
 	state       atomic.Pointer[controlState]
+	reports     atomic.Pointer[ReportActions]
 	reconciling sync.Mutex
 	synced      func() bool
 	log         zerolog.Logger
@@ -96,6 +99,8 @@ func (c *control) register(mux *http.ServeMux, token string) {
 	mux.Handle(ControlUnbanPath, guarded(http.MethodPost, token, c.unban))
 	mux.Handle(ControlReconcilePath, guarded(http.MethodPost, token, c.reconcile))
 	mux.Handle(SyncStatusPath, guarded(http.MethodGet, token, c.syncStatus))
+	mux.Handle(ControlUnreportPath, guarded(http.MethodPost, token, c.unreport))
+	mux.Handle(ReportStatusPath, guarded(http.MethodGet, token, c.reportStatus))
 }
 
 // guarded answers only method, from the same host, with the token.

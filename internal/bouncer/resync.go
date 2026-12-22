@@ -65,6 +65,7 @@ func (b *Bouncer) resync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	b.report(decisions, answered, true)
 	candidates := unheldDecisions(decisions, held)
 	gone := b.goneClaims(held, decisions, answered)
 	// held is from before the list was requested, so the few decisions it

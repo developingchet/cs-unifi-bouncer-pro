@@ -130,7 +130,11 @@ func TestControlEndpointsRequireSameHostAndToken(t *testing.T) {
 		{ControlUnbanPath, http.MethodPost},
 		{ControlReconcilePath, http.MethodPost},
 		{SyncStatusPath, http.MethodGet},
+		{ReportStatusPath, http.MethodGet},
+		{ControlUnreportPath, http.MethodPost},
 	}
+	var reports ReportActions = &fakeReports{}
+	f.control.reports.Store(&reports)
 	body := `{"ip":"198.51.100.7"}`
 	for _, p := range paths {
 		t.Run(p.path, func(t *testing.T) {

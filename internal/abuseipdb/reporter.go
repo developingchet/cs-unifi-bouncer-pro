@@ -45,9 +45,6 @@ type Config struct {
 	ScenarioExclude []string       // substrings of scenarios that are not reported, in any case
 	MinDuration     time.Duration  // shortest ban that is reported; 0 = any
 
-	// Protected names further addresses that are never reported. Submit calls
-	// it, so it must be fast and safe for concurrent use.
-	Protected func(netip.Addr) bool
 	// OnPause is called in its own goroutine when sending pauses, with one of
 	// the Pause reasons. Further pauses for the same reason are part of the
 	// same episode until AbuseIPDB processes a report again.
@@ -576,7 +573,9 @@ func (r *Reporter) Unreport(ctx context.Context, addr netip.Addr) (UnreportResul
 	if result.Withdrawn, err = r.store.withdraw(addr); err != nil {
 		return result, err
 	}
-	result.Deleted, err = r.client.ClearAddress(ctx, addr)
+	if result.Deleted, err = r.client.ClearAddress(ctx, addr); err != nil && result.Withdrawn {
+		err = fmt.Errorf("the queued report was withdrawn, but not the ones already sent: %w", err)
+	}
 	return result, err
 }
 

@@ -52,6 +52,12 @@ func TestFetchFeed_CoverageLimitKeepsPreviousBans(t *testing.T) {
 		t.Fatal(err)
 	}
 	body.Store(everything.String())
+	var refusals []Refusal
+	mgr.OnRefused = func(r Refusal) { refusals = append(refusals, r) }
+	mgr.fetchAndApply(context.Background())
+	if len(refusals) != 1 || refusals[0].Source != feed.sourceKey() || !strings.Contains(refusals[0].Reason, "IPv4 address space") {
+		t.Fatalf("refusals = %+v, want one about the coverage", refusals)
+	}
 	err := mgr.fetchFeed(context.Background(), feed)
 	if err == nil || !strings.Contains(err.Error(), "of the IPv4 address space") {
 		t.Fatalf("err = %v, want the coverage limit", err)

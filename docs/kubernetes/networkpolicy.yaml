@@ -68,5 +68,5 @@ spec:
         - protocol: TCP
           port: 8080
     # Add rules of your own for any optional feature that fetches from the
-    # internet: BLOCKLIST_URLS, ABUSEIPDB_LIST, CLOUDFLARE_WHITELIST_ENABLED
-    # and WEBHOOK_URL.
+    # internet: BLOCKLIST_URLS, ABUSEIPDB_LIST, ABUSEIPDB_REPORT_ENABLED
+    # (api.abuseipdb.com), CLOUDFLARE_WHITELIST_ENABLED and WEBHOOK_URL.

@@ -41,12 +41,20 @@ const (
 	EventBanEntryRefused = "ban_entry_refused"
 	// EventCloudflareSyncFailed fires when a Cloudflare whitelist sync fails.
 	EventCloudflareSyncFailed = "cloudflare_whitelist_sync_failed"
+	// EventFeedRefused fires when a blocklist feed answered but its content was
+	// refused, so the bans of the previous fetch stay.
+	EventFeedRefused = "feed_refused"
+	// EventReportingPaused fires when nothing is reported to AbuseIPDB because
+	// the daily limit is used up, the key was rejected or the report database
+	// cannot be used.
+	EventReportingPaused = "abuseipdb_reporting_paused"
 )
 
 // Events lists every event the bouncer fires.
 var Events = []string{
 	EventCircuitBreakerOpen, EventCircuitBreakerClose, EventReconcileDrift,
 	EventFirewallModeChanged, EventShardCreateFailed, EventBanEntryRefused, EventCloudflareSyncFailed,
+	EventFeedRefused, EventReportingPaused,
 }
 
 // Event is the JSON payload sent to the webhook endpoint.

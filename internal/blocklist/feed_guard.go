@@ -62,7 +62,7 @@ func (m *Manager) scanFeed(body io.Reader, feed Feed) (feedScan, error) {
 		rawSeen[maphash.String(seed, ip)] = struct{}{}
 		scan.valid = len(rawSeen)
 		if !feed.filtered() && scan.valid > maxFeedEntries {
-			return scan, fmt.Errorf("blocklist exceeds %d unique entries", maxFeedEntries)
+			return scan, refuse("blocklist exceeds %d unique entries", maxFeedEntries)
 		}
 		if country := feedLineCountry(raw); feed.filtered() && !feed.allows(country) {
 			scan.filtered++
@@ -84,7 +84,7 @@ func (m *Manager) scanFeed(body io.Reader, feed Feed) (feedScan, error) {
 			continue
 		}
 		if len(scan.entries) >= maxFeedEntries {
-			return scan, fmt.Errorf("blocklist exceeds %d unique entries", maxFeedEntries)
+			return scan, refuse("blocklist exceeds %d unique entries", maxFeedEntries)
 		}
 		scan.seen[ip] = struct{}{}
 		scan.entries = append(scan.entries, banstate.ClaimRequest{IP: ip, IPv6: ipv6})
@@ -93,7 +93,7 @@ func (m *Manager) scanFeed(body io.Reader, feed Feed) (feedScan, error) {
 		return scan, fmt.Errorf("scan blocklist: %w", err)
 	}
 	if share := ipv4Coverage(scan.entries); share > float64(m.maxCoverage)/100 {
-		return scan, fmt.Errorf("blocklist covers %.0f%% of the IPv4 address space, over the limit of %d%%", share*100, m.maxCoverage)
+		return scan, refuse("blocklist covers %.0f%% of the IPv4 address space, over the limit of %d%%", share*100, m.maxCoverage)
 	}
 	return scan, nil
 }
@@ -144,9 +144,9 @@ func (m *Manager) unbannable(ip string, ipv6 bool) bool {
 // country filter.
 func noMatchError(feed Feed, scan feedScan) error {
 	if len(feed.Include) > 0 && scan.untagged == scan.filtered {
-		return fmt.Errorf("country filter cannot apply: none of the %d entries carries a country code, so the feed format may have changed; previous bans kept", scan.filtered)
+		return refuse("country filter cannot apply: none of the %d entries carries a country code, so the feed format may have changed; previous bans kept", scan.filtered)
 	}
-	return fmt.Errorf("country filter matched none of the %d entries; previous bans kept", scan.filtered)
+	return refuse("country filter matched none of the %d entries; previous bans kept", scan.filtered)
 }
 
 // previousSize returns the distinct pre-filter entry count from the feed's

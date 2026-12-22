@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/blocklist"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/firewall"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/webhook"
 )
@@ -49,6 +50,12 @@ func fireModeChanged(n *webhook.Notifier, err error) {
 		detail["reason"] = changed.Reason
 	}
 	n.Fire(webhook.EventFirewallModeChanged, detail)
+}
+
+// fireFeedRefused reports a feed whose content was refused, at most once an
+// hour for each feed.
+func fireFeedRefused(n *webhook.Notifier, r blocklist.Refusal) {
+	n.FireLimited(webhook.EventFeedRefused, r.Source, map[string]any{"host": r.Host, "source": r.Source, "reason": r.Reason})
 }
 
 // fireCloudflareSyncFailed reports a failed Cloudflare whitelist sync, at most
