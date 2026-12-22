@@ -171,3 +171,31 @@ func TestDecisionBlockAppliesBeforeRateLimitWait(t *testing.T) {
 		t.Errorf("batch sizes = %v, want [2 1 1]: the burst, then one per token", sizes)
 	}
 }
+
+// Bans reach the ban database in address order whatever order the LAPI lists
+// them in, and decisions on one address keep theirs.
+func TestDecisionBlockAppliesBansInAddressOrder(t *testing.T) {
+	b, _, _ := newBatchBouncer(t)
+	type applied struct{ ip, source string }
+	var got []applied
+	b.handler = func(_ context.Context, jobs []SyncJob) []error {
+		for _, job := range jobs {
+			got = append(got, applied{job.IP, job.Source})
+		}
+		return make([]error, len(jobs))
+	}
+	block := &models.DecisionsStreamResponse{}
+	for i, ip := range []string{"203.0.113.9", "203.0.113.1", "203.0.113.9", "203.0.113.5"} {
+		d := banBlock(1, 1).New[0]
+		d.ID, d.Value = int64(i+1), &ip
+		block.New = append(block.New, d)
+	}
+	b.handleDecisionBlock(context.Background(), block, "stream", time.Now())
+	want := []applied{
+		{"203.0.113.1", "crowdsec:id:2"}, {"203.0.113.5", "crowdsec:id:4"},
+		{"203.0.113.9", "crowdsec:id:1"}, {"203.0.113.9", "crowdsec:id:3"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("applied %v, want %v", got, want)
+	}
+}

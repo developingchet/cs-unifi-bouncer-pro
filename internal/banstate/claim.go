@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
@@ -97,6 +99,9 @@ func (m *Manager) ClaimMany(ctx context.Context, reqs []ClaimRequest, source str
 	if source == "" {
 		return 0, errSourceRequired
 	}
+	// Chunks of neighbouring addresses rewrite the fewest database pages.
+	reqs = slices.Clone(reqs)
+	slices.SortFunc(reqs, func(a, b ClaimRequest) int { return strings.Compare(a.IP, b.IP) })
 	claims := make([]Claim, len(reqs))
 	for i, req := range reqs {
 		claims[i] = Claim{IP: req.IP, IPv6: req.IPv6, Source: source, Expiry: expiry}
@@ -173,7 +178,8 @@ func (m *Manager) claimChunk(ctx context.Context, chunk []Claim) ([]ClaimResult,
 
 // recordClaims writes the chunk's claims in one transaction and returns the
 // updated entries and the addresses left pending, in order of first claim.
-// Claims without a source get an error in results and are not recorded.
+// Claims without a source get an error in results and are not recorded. An
+// address whose claims are all recorded already is not written again.
 func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string]storage.BanEntry, []*pendingBan, error) {
 	now := time.Now().UTC()
 	keys := make([]string, 0, len(chunk))
@@ -186,6 +192,7 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 	if err != nil {
 		return nil, nil, fmt.Errorf("read bans: %w", err)
 	}
+	changed := make(map[string]storage.BanEntry, len(chunk))
 	byIP := make(map[string]*pendingBan, len(chunk))
 	order := make([]*pendingBan, 0, len(chunk))
 	for i, c := range chunk {
@@ -198,7 +205,10 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 			existing = &entry
 		}
 		entry, wasActive := withClaim(existing, c, now)
-		updates[c.IP] = *entry
+		if !wasActive || entry.Pending || !sameClaim(*existing, *entry, c.Source, now) {
+			updates[c.IP] = *entry
+			changed[c.IP] = *entry
+		}
 		p := byIP[c.IP]
 		if p == nil {
 			p = &pendingBan{ip: c.IP, adder: -1}
@@ -210,10 +220,10 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 			p.adder = i
 		}
 	}
-	if len(updates) == 0 {
+	if len(changed) == 0 {
 		return updates, nil, nil
 	}
-	if err := m.store.BanPutMany(updates); err != nil {
+	if err := m.store.BanPutMany(changed); err != nil {
 		return nil, nil, fmt.Errorf("record bans: %w", err)
 	}
 	pending := order[:0]
@@ -223,6 +233,22 @@ func (m *Manager) recordClaims(chunk []Claim, results []ClaimResult) (map[string
 		}
 	}
 	return updates, pending, nil
+}
+
+// sameClaim reports whether source's claim in entry only repeats the one in
+// stored. CrowdSec sends a decision's remaining time, so each repeat of one
+// works out to a slightly different end. A hundredth of the time left, at most
+// a minute, is taken as that; anything more is a changed claim.
+func sameClaim(stored, entry storage.BanEntry, source string, now time.Time) bool {
+	same := func(a, b time.Time) bool {
+		if a.IsZero() || b.IsZero() {
+			return a.IsZero() && b.IsZero()
+		}
+		return b.Sub(a).Abs() <= min(b.Sub(now)/100, time.Minute)
+	}
+	expiry, held := stored.Claims[source]
+	return held && same(expiry, entry.Claims[source]) &&
+		same(stored.DecisionEnds[source], entry.DecisionEnds[source])
 }
 
 // withClaim returns a copy of existing (or a new entry) with claim c recorded,

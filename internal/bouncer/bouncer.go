@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -342,6 +344,13 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 		b.log.Warn().Msg("ignoring empty CrowdSec decision block")
 		return true
 	}
+	// The LAPI lists decisions by age. In address order each batch touches
+	// neighbouring records, which rewrites far fewer database pages. Decisions
+	// on one address keep their order.
+	bans := slices.Clone(decisions.New)
+	slices.SortStableFunc(bans, func(x, y *models.Decision) int {
+		return strings.Compare(decisionValue(x), decisionValue(y))
+	})
 	batch := make([]SyncJob, 0, min(len(decisions.New)+len(decisions.Deleted), decisionBatchSize))
 	defer func() {
 		// Decisions taken before a cancellation are still applied, as they
@@ -352,7 +361,7 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *models.Dec
 	for _, list := range []struct {
 		action    string
 		decisions []*models.Decision
-	}{{"ban", decisions.New}, {"delete", decisions.Deleted}} {
+	}{{"ban", bans}, {"delete", decisions.Deleted}} {
 		for _, d := range list.decisions {
 			job, ok := b.decisionJob(d, list.action, source, at)
 			if !ok {
@@ -473,6 +482,14 @@ func (b *Bouncer) decisionJob(d *models.Decision, action, source string, at time
 		job.EndedAt = at.Add(result.DecisionDuration)
 	}
 	return job, true
+}
+
+// decisionValue returns the address of d, or "" for an entry without one.
+func decisionValue(d *models.Decision) string {
+	if d == nil {
+		return ""
+	}
+	return deref(d.Value)
 }
 
 func deref(s *string) string {

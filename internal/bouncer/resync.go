@@ -1,6 +1,7 @@
 package bouncer
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -172,7 +174,11 @@ func (b *Bouncer) goneClaims(held map[decisionClaim]time.Time, decisions []*mode
 // the given time. It reports false when ctx ended or a release failed.
 func (b *Bouncer) releaseClaims(ctx context.Context, claims map[decisionClaim]time.Time, at time.Time) bool {
 	batch := make([]SyncJob, 0, min(len(claims), decisionBatchSize))
-	for claim := range claims {
+	// Address order keeps the database pages each batch rewrites together.
+	ordered := slices.SortedFunc(maps.Keys(claims), func(x, y decisionClaim) int {
+		return cmp.Or(strings.Compare(x.ip, y.ip), strings.Compare(x.source, y.source))
+	})
+	for _, claim := range ordered {
 		batch = append(batch, SyncJob{Resync: true, Action: "delete", IP: claim.ip, Source: claim.source, EndedAt: at})
 		if len(batch) == decisionBatchSize {
 			if ctx.Err() != nil || !b.runJobs(ctx, batch) {
