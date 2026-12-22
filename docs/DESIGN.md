@@ -96,7 +96,7 @@ The daemon brings components up in an order that keeps probes answering during a
 
 ```mermaid
 flowchart TD
-    cfg["Load and validate config"] --> store["Open bbolt<br/>convert 1.x data, rekey host prefixes,<br/>lift unbannable bans"]
+    cfg["Load and validate config"] --> store["Open bbolt<br/>refuse unconverted 1.x data,<br/>lift unbannable bans"]
     store --> client["Controller client<br/>detect layout, log in"]
     client --> health["Start health server<br/>/healthz live, /readyz 'starting'"]
     health --> sites["Check or discover UNIFI_SITES"]
@@ -115,7 +115,7 @@ A failed configuration, store, controller login, site check or infrastructure lo
 
 Details of the steps:
 
-- **Store**: data written by older releases is converted each time the database is opened (`cmd/bouncer/migrations.go`): bans stored by 1.x without claims get a `legacy` claim that ends with the ban, group and policy records keyed by bare name move to site-scoped keys, and blocklist claims keyed by URL are rekeyed by feed hash. Each conversion finds nothing to change in data this release wrote, and running them on every open also converts what 1.x writes after a rollback. Code that reads the database relies on these and has no fallback for the older forms, except that the janitor expires a ban without claims at its expiry. After the first LAPI batch has been applied in full, the `legacy` claim of every ban an active CrowdSec decision now claims is dropped, so deleting that decision lifts the ban; a 1.x ban no decision claims keeps its `legacy` claim until it expires. A first batch cut short by shutdown leaves this to the next start. `DRY_RUN` reads the database as it is and converts nothing. Bans stored as `/32` or `/128` host prefixes are rekeyed under the bare address (UniFi refuses host prefixes). Stored bans that the current `BLOCK_WHITELIST`, the private-range check or the range limit would refuse are deleted (`banstate.DropUnbannable`) with a warning, so a whitelist change takes effect on restart; reconcile then removes them from the controller.
+- **Store**: a database that still holds data as 1.x wrote it (bans without claims or keyed as `/32` or `/128` prefixes, blocklist claims keyed by URL, group and policy records keyed by bare name) is refused, also with `DRY_RUN`; a 2.x release converts it when it opens it. Stored bans that the current `BLOCK_WHITELIST`, the private-range check or the range limit would refuse are deleted (`banstate.DropUnbannable`) with a warning, so a whitelist change takes effect on restart; reconcile then removes them from the controller.
 - **Controller client**: `internal/controller/layout.go` detects the layout from `GET /`: UniFi OS consoles answer it directly, while the self-hosted Network Application redirects to `/manage`. The layout selects the login path (`/api/auth/login` or `/api/login`) and the prefix for classic and v2 API calls (`/proxy/network` or none). The integration API path is the same on both. A controller that answers `GET /` with an error status stops startup with `controller ... is not ready`.
 - **Health server**: it starts before the firewall infrastructure is loaded, so `/healthz` answers while a large ban list is loaded and pulled from the LAPI, which can take several minutes.
 - **LoadInfrastructure**: reads the Network version once, resolves each site's mode (below), loads the shards from bbolt and the controller, warns about objects named like this instance's own that bbolt has no record of, and in zone mode resolves the site UUID and zones. Bans can be applied as soon as it returns.
@@ -174,8 +174,6 @@ The stream is requested with `dedup=false`. By default the LAPI sends only the l
 Re-delivered decisions update the same claim after a reconnect, while distinct decisions and feeds independently keep the ban alive. After all decisions in a batch are handled, `SyncDirty` writes the dirty shards to the controller (see [Shards and Syncing](#shards-and-syncing)).
 
 Bans are sorted by address, because the LAPI lists them by age and random keys would rewrite most of the database's pages in every batch. They are claimed 500 at a time: one bbolt transaction records their claims, the new ones marked pending, and a second clears the pending flag of those added to their shards. Their history events are written together in a third, so a burst of decisions costs three disk syncs per 500 instead of three per decision. A claim that only repeats a stored one is not written, so a restart or a feed refresh writes what changed. A repeated claim counts as the same when its end moved by at most a hundredth of the time left, and no more than a minute. Deletions follow bans in LAPI order. Each group of up to 500 releases shares a transaction, preserving other claims on the same address. The stream checkpoint is recorded after all batches complete.
-
-`DECISION_RATE_LIMIT` puts a token bucket in front of the job handler, so a large ban wave is applied at a bounded rate instead of all at once. Decisions admitted within the burst are claimed together; once the bucket is empty, each decision is applied as soon as it is admitted. Only bans take a token: the first stream block lists every expired decision the LAPI still holds as deleted, and pacing those would hold readiness back for no gain, since a deletion reaches the controller only at the next flush.
 
 ---
 
@@ -619,11 +617,10 @@ Tests run without external services: the UniFi controller is replaced by `httpte
 
 - **`internal/config`**: required fields, defaults, `_FILE` injection, name templates, zone pair parsing (ports, destination IPs, egress pairs, site prefixes) and per-site resolution, connection states, feed and Cloudflare settings
 - **`internal/decision`**: every filter stage, IP parsing and sanitisation, private-range and whitelist checks, per-scenario duration overrides, and fuzz tests for the parser
-- **`internal/banstate`**: claims per source, release and expiry, host-prefix rekeying, dropping unbannable bans, claiming and retiring 1.x bans
+- **`internal/banstate`**: claims per source, release and expiry, dropping unbannable bans, refusing unconverted 1.x data
 - **`internal/firewall`**: shard bin-packing, rebalance and pruning, sync and the circuit breaker, reconcile races, legacy rules, zone policies (port and destination filters, staged replacement, egress, converted legacy rules, Network 11 mode checks), drain and orphan sweeps
 - **`internal/controller`**: layout and version detection, login backoff and rate limits, 401 re-authentication, wire formats of lists and policies
 - **`internal/bouncer`**: stream consumption, resync limits, the job handler, janitor, health endpoints and database snapshots
-- **`cmd/bouncer`**: upgrading a 1.x database, and upgrading again after a rollback to 1.x
 - **`internal/abuseipdb`**: report filters, categories, quota, cooldowns, pauses, restarts between the writes of a report, and the API client
 - **`internal/blocklist`**, **`internal/whitelist`**, **`internal/webhook`**, **`internal/lapimetrics`**, **`internal/storage`**, **`internal/logger`**: feed parsing and outage handling, Cloudflare list validation and policy order, webhook delivery, usage-metrics payloads, the event ring buffer, and redaction patterns
 

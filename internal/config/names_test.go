@@ -131,20 +131,3 @@ func TestHealthAddrFromEnv(t *testing.T) {
 		})
 	}
 }
-
-func TestFlushConcurrencyIsReportedAsIgnored(t *testing.T) {
-	setEnv(t, "UNIFI_URL", "https://192.168.1.1")
-	setEnv(t, "UNIFI_API_KEY", "my-api-key")
-	setEnv(t, "CROWDSEC_LAPI_KEY", "lapi-key")
-	setEnv(t, "FIREWALL_FLUSH_CONCURRENCY", "4")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	for _, w := range cfg.DeprecationWarnings {
-		if strings.Contains(w, "FIREWALL_FLUSH_CONCURRENCY has no effect") {
-			return
-		}
-	}
-	t.Fatalf("no warning in %v", cfg.DeprecationWarnings)
-}

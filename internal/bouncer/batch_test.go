@@ -12,7 +12,6 @@ import (
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	"github.com/rs/zerolog"
-	"golang.org/x/time/rate"
 )
 
 func newBatchBouncer(t *testing.T) (*Bouncer, *testutil.MockStore, *mockFirewallManager) {
@@ -151,24 +150,6 @@ func TestDecisionBlockStoreFailureFailsBatch(t *testing.T) {
 	}
 	if fwMgr.applyBanCalls != 0 {
 		t.Errorf("ApplyBan calls = %d, want 0", fwMgr.applyBanCalls)
-	}
-}
-
-// Under DECISION_RATE_LIMIT, the decisions admitted so far are applied
-// before the stream waits for the next token.
-func TestDecisionBlockAppliesBeforeRateLimitWait(t *testing.T) {
-	b, _, _ := newBatchBouncer(t)
-	b.limiter = rate.NewLimiter(rate.Limit(20), 2)
-	var sizes []int
-	b.handler = func(_ context.Context, jobs []SyncJob) []error {
-		sizes = append(sizes, len(jobs))
-		return make([]error, len(jobs))
-	}
-
-	b.handleDecisionBlock(context.Background(), banBlock(1, 4), "stream", time.Now())
-
-	if !slices.Equal(sizes, []int{2, 1, 1}) {
-		t.Errorf("batch sizes = %v, want [2 1 1]: the burst, then one per token", sizes)
 	}
 }
 

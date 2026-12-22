@@ -187,16 +187,16 @@ A controller that is still starting answers with an error status instead; the bo
 error: init UniFi client: probe controller at https://192.168.1.1: ... context deadline exceeded
 ```
 
-**Cause:** With `UNIFI_DIAL_IPV6=true` (or its deprecated name `ENABLE_IPV6=true`) the HTTP client dials both IPv6 and IPv4 (happy eyeballs). When the host has IPv6 interfaces but no working IPv6 route to the controller, the IPv6 SYN stalls instead of being rejected, and each connection waits for it before falling back to IPv4.
+**Cause:** With `UNIFI_DIAL_IPV6=true` the HTTP client dials both IPv6 and IPv4 (happy eyeballs). When the host has IPv6 interfaces but no working IPv6 route to the controller, the IPv6 SYN stalls instead of being rejected, and each connection waits for it before falling back to IPv4.
 
-**Fix:** Leave `UNIFI_DIAL_IPV6` at its default, `false`, and remove `ENABLE_IPV6`:
+**Fix:** Leave `UNIFI_DIAL_IPV6` at its default, `false`:
 
 ```bash
-grep -E '^(UNIFI_DIAL_IPV6|ENABLE_IPV6)=' .env
+grep '^UNIFI_DIAL_IPV6=' .env
 # Should output nothing or "UNIFI_DIAL_IPV6=false"
 ```
 
-If either is set to `true`, set `UNIFI_DIAL_IPV6=false`, delete the `ENABLE_IPV6` line and recreate the container:
+If it is `true`, set `UNIFI_DIAL_IPV6=false` and recreate the container:
 
 ```bash
 docker compose up -d --force-recreate cs-unifi-bouncer-pro

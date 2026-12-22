@@ -341,7 +341,7 @@ func TestResyncKeepsClaimsOfOtherSources(t *testing.T) {
 	for ip, source := range map[string]string{
 		"203.0.113.20": ManualOrigin,
 		"203.0.113.21": "blocklist:0123",
-		"203.0.113.22": banstate.LegacyClaim,
+		"203.0.113.22": "legacy",
 		"203.0.113.23": "crowdsec:uuid:5f0c",
 	} {
 		if err := s.store.BanPut(ip, storage.BanEntry{ExpiresAt: in, Claims: map[string]time.Time{source: in}}); err != nil {

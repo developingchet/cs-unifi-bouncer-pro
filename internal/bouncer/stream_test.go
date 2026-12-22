@@ -9,7 +9,6 @@ import (
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
-	"golang.org/x/time/rate"
 )
 
 func TestConsumeStream_OnStartupSyncedFiresOnceAfterFirstBatch(t *testing.T) {
@@ -73,28 +72,26 @@ func TestConsumeStream_OnStartupSyncedRunsEveryCallbackInOrder(t *testing.T) {
 }
 
 // A first block that shutdown cuts short has not applied every active
-// decision, so the startup callbacks (retiring 1.x claims among them) do not
-// run.
+// decision, so the startup callbacks do not run.
 func TestConsumeStream_StartupCallbacksSkipCutShortFirstBlock(t *testing.T) {
 	b := newTestBouncer(t, &config.Config{UnifiSites: []string{"default"}, BanTTL: time.Hour})
-	b.limiter = rate.NewLimiter(rate.Limit(0.001), 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	applied := 0
 	b.handler = func(_ context.Context, batch []SyncJob) []error {
 		applied += len(batch)
 		cancel()
-		return make([]error, len(batch))
+		return []error{ctx.Err()}
 	}
 	b.OnStartupSynced(func() { t.Error("OnStartupSynced fired after a cut-short block") })
 
 	stream := make(chan decisionBlock, 1)
-	stream <- decisionBlock{banBlock(1, 3), time.Now()}
+	stream <- decisionBlock{banBlock(1, decisionBatchSize+3), time.Now()}
 	if err := b.consumeStream(ctx, stream, make(chan error)); err != nil {
 		t.Fatalf("consumeStream = %v, want nil on shutdown", err)
 	}
-	if applied != 1 {
-		t.Fatalf("applied %d decisions, want 1 before the shutdown", applied)
+	if applied != decisionBatchSize {
+		t.Fatalf("applied %d decisions, want the first %d before the shutdown", applied, decisionBatchSize)
 	}
 }
 

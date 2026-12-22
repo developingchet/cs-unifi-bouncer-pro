@@ -69,9 +69,6 @@ func (m *Manager) releaseChunk(ctx context.Context, reqs []ReleaseRequest, expir
 			entry.Claims = claimsFor(entry)
 		}
 		if expire {
-			if len(entry.Claims) == 0 {
-				entry.Claims[LegacyClaim] = entry.ExpiresAt
-			}
 			before := len(entry.Claims)
 			for k, t := range entry.Claims {
 				if !t.IsZero() && !t.After(now) {

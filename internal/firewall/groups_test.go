@@ -178,10 +178,7 @@ func TestEnsureShards_SameNameAcrossSites(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
 	name := "crowdsec-block-v4-0"
-	if err := store.SetGroup(name, storage.GroupRecord{Site: "site-a", UnifiID: "group-a", Members: []string{"8.8.8.8"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := MigrateCacheKeys(store); err != nil {
+	if err := store.SetGroup(cacheKey("site-a", name), storage.GroupRecord{Site: "site-a", UnifiID: "group-a", Members: []string{"8.8.8.8"}}); err != nil {
 		t.Fatal(err)
 	}
 	ctrl.SetGroups("site-a", []controller.FirewallGroup{{ID: "group-a", Name: name, GroupType: "address-group", GroupMembers: []string{"8.8.8.8"}}})

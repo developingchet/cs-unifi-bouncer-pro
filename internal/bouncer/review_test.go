@@ -294,7 +294,7 @@ func TestResyncSkipsDisabledIPv6(t *testing.T) {
 	}
 }
 
-func TestStatusSourceCollisionAndLegacyClaim(t *testing.T) {
+func TestStatusMergesSourcesWithOneLabel(t *testing.T) {
 	s := testutil.NewMockStore()
 	earlier := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	later := earlier.Add(24 * time.Hour)
@@ -307,15 +307,8 @@ func TestStatusSourceCollisionAndLegacyClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BanPut("198.51.100.11", storage.BanEntry{ExpiresAt: earlier}); err != nil {
-		t.Fatal(err)
-	}
 	r1, err := ReadStatus(s, "198.51.100.10", 50, nil)
 	if err != nil || len(r1.Matches) != 1 || !r1.Matches[0].Sources["other"].Equal(later) {
 		t.Fatalf("unexpected source merge: %+v, err=%v", r1, err)
-	}
-	r2, err := ReadStatus(s, "198.51.100.11", 50, nil)
-	if err != nil || len(r2.Matches) != 1 || !r2.Matches[0].Sources["legacy"].Equal(earlier) {
-		t.Fatalf("unexpected legacy source: %+v, err=%v", r2, err)
 	}
 }

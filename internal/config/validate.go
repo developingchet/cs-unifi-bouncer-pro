@@ -138,23 +138,10 @@ func (c *Config) validateOperational() error {
 		return fmt.Errorf("UNIFI_SITES must list at least one site, or set UNIFI_SITES_AUTO=true")
 	}
 
-	for _, capacity := range []struct {
-		name  string
-		value int
-	}{
-		{"FIREWALL_GROUP_CAPACITY", c.FirewallGroupCapacity},
-		{"FIREWALL_GROUP_CAPACITY_V4", c.FirewallGroupCapacityV4},
-		{"FIREWALL_GROUP_CAPACITY_V6", c.FirewallGroupCapacityV6},
-	} {
-		if capacity.value < 0 || capacity.value > 10000 {
-			return fmt.Errorf("%s must be between 1 and 10000, or 0 to use the default (got %d)", capacity.name, capacity.value)
-		}
-	}
 	return nil
 }
 
-// validateTiming checks the ban/sync/reconcile durations and decision rate
-// limiting settings.
+// validateTiming checks the ban, sync and reconcile durations.
 func (c *Config) validateTiming() error {
 	if c.BanTTL <= 0 {
 		return fmt.Errorf("BAN_TTL must be > 0; got %s", c.BanTTL)
@@ -210,13 +197,6 @@ func (c *Config) validateTiming() error {
 		if d.value < 0 {
 			return fmt.Errorf("%s must not be negative; got %s", d.name, d.value)
 		}
-	}
-	if c.DecisionRateLimit < 0 {
-		return fmt.Errorf("DECISION_RATE_LIMIT must be >= 0; got %d", c.DecisionRateLimit)
-	}
-	// A zero burst makes every rate-limited wait fail immediately.
-	if c.DecisionRateLimit > 0 && c.DecisionBurstSize < 1 {
-		return fmt.Errorf("DECISION_BURST_SIZE must be >= 1 when DECISION_RATE_LIMIT is set; got %d", c.DecisionBurstSize)
 	}
 	return nil
 }

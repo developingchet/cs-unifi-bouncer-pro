@@ -12,9 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/bouncer"
-	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/testutil"
 	"github.com/rs/zerolog"
@@ -149,18 +147,6 @@ func TestSnapshotFallbackRequiresPriorCompletion(t *testing.T) {
 	}
 }
 
-func TestMigrationStoreWritesBeforeListing(t *testing.T) {
-	s := testutil.NewMockStore()
-	m := &migrationStore{Store: s}
-	if err := m.BanPutMany(map[string]storage.BanEntry{"198.51.100.1": {ExpiresAt: time.Now()}}); err != nil {
-		t.Fatal(err)
-	}
-	bans, err := m.BanList()
-	if err != nil || len(bans) != 1 || s.Calls("BanList") != 1 {
-		t.Fatalf("bans=%v err=%v list calls=%d", bans, err, s.Calls("BanList"))
-	}
-}
-
 func TestPreviewReadOnly(t *testing.T) {
 	dir := t.TempDir()
 	c := reviewLocalEnv(t, dir)
@@ -256,27 +242,6 @@ func TestDaemonMixedSiteLifecycle(t *testing.T) {
 			c.AddSite("branch", "id2", "Branch")
 			addZones()
 		}
-	}
-}
-
-func TestStartupMigrationReusesDecodedBans(t *testing.T) {
-	s := testutil.NewMockStore()
-	if err := s.BanPut("198.51.100.9/32", storage.BanEntry{ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	m := &migrationStore{Store: s}
-	cfg := &config.Config{}
-	if err := convertLegacyData(m, cfg, zerolog.Nop()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := banstate.CanonicalizeHostPrefixes(m); err != nil {
-		t.Fatal(err)
-	}
-	if err := dropUnbannable(m, cfg, zerolog.Nop()); err != nil {
-		t.Fatal(err)
-	}
-	if e, err := s.BanGet("198.51.100.9"); err != nil || e == nil || len(e.Claims) != 1 || s.Calls("BanList") != 1 {
-		t.Fatalf("migrated %+v, err %v, scans %d", e, err, s.Calls("BanList"))
 	}
 }
 

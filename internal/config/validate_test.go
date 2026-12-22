@@ -10,7 +10,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,15 +31,6 @@ func TestLoadSettingChecks(t *testing.T) {
 		env     map[string]string
 		wantErr string
 	}{
-		{
-			name:    "unparsable FIREWALL_BATCH_WINDOW",
-			env:     map[string]string{"FIREWALL_BATCH_WINDOW": "soon"},
-			wantErr: `FIREWALL_BATCH_WINDOW (deprecated; use SYNC_INTERVAL) must be a duration such as 30s; got "soon"`,
-		},
-		{
-			name: "unparsable FIREWALL_BATCH_WINDOW shadowed by SYNC_INTERVAL",
-			env:  map[string]string{"FIREWALL_BATCH_WINDOW": "soon", "SYNC_INTERVAL": "30s"},
-		},
 		{
 			name:    "metrics on the wildcard host of the health port",
 			env:     map[string]string{"METRICS_ADDR": "0.0.0.0:8081", "HEALTH_ADDR": ":8081"},
@@ -186,19 +176,6 @@ func TestListenAddrsClash(t *testing.T) {
 	for _, tc := range tests {
 		if got := listenAddrsClash(tc.a, tc.b); got != tc.clash {
 			t.Errorf("listenAddrsClash(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.clash)
-		}
-	}
-}
-
-func TestLoadWarnsAboutDecisionRateLimit(t *testing.T) {
-	for limit, want := range map[string]bool{"0": false, "500": true} {
-		cfg, err := loadWith(t, map[string]string{"DECISION_RATE_LIMIT": limit})
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		got := slices.ContainsFunc(cfg.DeprecationWarnings, func(w string) bool { return strings.HasPrefix(w, "DECISION_RATE_LIMIT") })
-		if got != want {
-			t.Errorf("DECISION_RATE_LIMIT=%s: warned = %v, want %v", limit, got, want)
 		}
 	}
 }

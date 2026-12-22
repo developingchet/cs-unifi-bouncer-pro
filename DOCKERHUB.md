@@ -12,7 +12,7 @@ cs-unifi-bouncer-pro is a [CrowdSec](https://crowdsec.net) bouncer for [UniFi](h
 
 It uses zone-based policies or legacy `WAN_IN` rules, chosen per site at startup, applies bans across multiple sites, and packs addresses into sharded groups or traffic matching lists that are created and merged as the ban list changes. Bans are persisted in a bbolt database, a configurable circuit breaker handles controller outages, and startup and periodic reconciles correct drift. The image is distroless, about an 8 MB download (about 31 MB unpacked), runs as nonroot (UID 65532), and is Cosign-signed with a CycloneDX SBOM attached to every release.
 
-> **Upgrading from 1.x?** 2.0 changes several defaults and rejects settings 1.x accepted. Read the [upgrade guide](https://github.com/developingchet/cs-unifi-bouncer-pro/blob/main/docs/UPGRADING.md) before you pull the new image.
+> **Upgrading from 1.x?** Start the latest 2.x release once before 3.0, which refuses a 1.x database. 2.0 also changes several defaults and rejects settings 1.x accepted. Read the [upgrade guide](https://github.com/developingchet/cs-unifi-bouncer-pro/blob/main/docs/UPGRADING.md) before you pull the new image.
 
 ---
 
@@ -69,7 +69,6 @@ For full setup including CrowdSec registration, TLS, multi-site, and Docker Secr
 - **Webhook notifications** — POST JSON alerts when the circuit breaker trips or resets, a reconcile finds drift, a shard or ban entry is refused, the Cloudflare sync fails or the bouncer exits to change firewall mode
 - **Per-scenario duration overrides** — set a duration for matching CrowdSec scenarios via `BLOCK_SCENARIO_DURATION_MAP`, including durations longer than `BAN_TTL`
 - **Destination IP filtering** — scope block policies to specific destination hosts or subnets via `@ip1,ip2,...` suffix on zone pairs
-- **Decision rate limiter** — token-bucket throttle for ban waves (`DECISION_RATE_LIMIT`)
 - **Validate and diagnose subcommands** — CI-safe config validation; LAPI, controller, UniFi Network version and firewall-mode checks with zone discovery (`--lapi-auth` also checks the LAPI key)
 - **Log redaction** — passwords, API keys and Bearer tokens are masked before log lines are written
 - **Dry-run mode** — connects and reads live state; logs all intended changes without writing anything to UniFi

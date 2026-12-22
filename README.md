@@ -33,7 +33,7 @@ It turns CrowdSec ban decisions into UniFi firewall objects, so malicious addres
 
 ---
 
-> **Upgrading from 1.x?** 2.0 changes several defaults and rejects settings 1.x accepted. Read [docs/UPGRADING.md](docs/UPGRADING.md) before you pull the new image.
+> **Upgrading from 1.x?** Start the latest 2.x release once before 3.0, which refuses a 1.x database. 2.0 also changes several defaults and rejects settings 1.x accepted. Read [docs/UPGRADING.md](docs/UPGRADING.md) before you pull the new image.
 
 ## Quick Start
 

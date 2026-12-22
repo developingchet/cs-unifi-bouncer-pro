@@ -133,14 +133,10 @@ func ReadStatus(store storage.Store, ip string, limit int, a *ManualActions) (St
 		if key != ip {
 			match.Kind = "covering"
 		}
-		if len(entry.Claims) == 0 {
-			match.Sources["legacy"] = entry.ExpiresAt
-		} else {
-			for src, expiry := range entry.Claims {
-				label := sourceLabel(src)
-				if prev, exists := match.Sources[label]; !exists || expiry.IsZero() || (!prev.IsZero() && expiry.After(prev)) {
-					match.Sources[label] = expiry
-				}
+		for src, expiry := range entry.Claims {
+			label := sourceLabel(src)
+			if prev, exists := match.Sources[label]; !exists || expiry.IsZero() || (!prev.IsZero() && expiry.After(prev)) {
+				match.Sources[label] = expiry
 			}
 		}
 		if a != nil {

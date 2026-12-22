@@ -24,28 +24,24 @@ func (nopRecorder) RecordBan(_, _ string) {}
 func (nopRecorder) RecordDeletion() {}
 
 func openStore(cfg *config.Config, log zerolog.Logger) (storage.Store, error) {
+	var store storage.Store
+	var err error
 	if cfg.DryRun {
-		return storage.NewDryRunStore(cfg.DataDir)
+		store, err = storage.NewDryRunStore(cfg.DataDir)
+	} else {
+		store, err = storage.NewBboltStore(cfg.DataDir, log, cfg.HistoryMaxEvents)
 	}
-	store, err := storage.NewBboltStore(cfg.DataDir, log, cfg.HistoryMaxEvents)
 	if err != nil {
 		return nil, err
 	}
-	migrations := &migrationStore{Store: store}
-	if err := convertLegacyData(migrations, cfg, log); err != nil {
+	if err := banstate.CheckFormat(store); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
-	rekeyed, err := banstate.CanonicalizeHostPrefixes(migrations)
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("canonicalize stored bans: %w", err)
+	if cfg.DryRun {
+		return store, nil
 	}
-	if rekeyed > 0 {
-		log.Warn().Int("bans", rekeyed).
-			Msg("rekeyed bans stored as /32 or /128 host prefixes under the bare address; UniFi rejects host prefixes, so these bans were not enforced until now")
-	}
-	if err := dropUnbannable(migrations, cfg, log); err != nil {
+	if err := dropUnbannable(store, cfg, log); err != nil {
 		_ = store.Close()
 		return nil, err
 	}

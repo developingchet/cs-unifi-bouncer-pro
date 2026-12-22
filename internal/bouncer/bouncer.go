@@ -22,7 +22,6 @@ import (
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/time/rate"
 )
 
 // BinaryVersion is set at startup from the -X main.Version ldflags value.
@@ -51,7 +50,6 @@ type Bouncer struct {
 	// their duration override.
 	shortOverrides shortOverrides
 	recorder       MetricsRecorder
-	limiter        *rate.Limiter // nil when rate limiting is disabled
 	// onStartupSynced callbacks run once, in order, after the first decision batch is applied.
 	onStartupSynced []func()
 	startupDurable  atomic.Bool
@@ -107,9 +105,6 @@ func New(cfg *config.Config, ctrl controller.Controller, store storage.Store,
 		lapiHTTP: lapiClient,
 	}
 	b.handler = makeJobHandler(store, claims, cfg, recorder, log, &b.resyncDeleted)
-	if cfg.DecisionRateLimit > 0 {
-		b.limiter = rate.NewLimiter(rate.Limit(cfg.DecisionRateLimit), cfg.DecisionBurstSize)
-	}
 	return b, nil
 }
 
@@ -301,8 +296,8 @@ const decisionBatchSize = 500
 // deleted ones, in batches of up to decisionBatchSize. source labels the
 // decisions_processed metric: "stream" for the LAPI stream, "resync" for the
 // periodic full pull. at is when the LAPI reported the decisions, which their
-// remaining durations count from. It reports false when ctx ended before every
-// decision of the block was admitted.
+// remaining durations count from. It reports false when a batch
+// failed, which leaves the rest of the block unapplied.
 func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *decision.StreamResponse, source string, at time.Time) (complete bool) {
 	if decisions == nil {
 		b.log.Warn().Msg("ignoring empty CrowdSec decision block")
@@ -331,14 +326,6 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *decision.S
 			if !ok {
 				continue
 			}
-			// Only bans are paced. A deletion changes nothing on the
-			// controller until the next flush, and the first block of a
-			// stream carries every expired decision the LAPI still holds,
-			// which would otherwise hold readiness back for half a second
-			// each at two decisions a second.
-			if list.action == "ban" && !b.admit(ctx, &batch) {
-				return false
-			}
 			if job.Action == "ban" {
 				job.ReceivedAt = time.Now()
 			}
@@ -353,24 +340,6 @@ func (b *Bouncer) handleDecisionBlock(ctx context.Context, decisions *decision.S
 		}
 	}
 	return true
-}
-
-// admit waits for the rate limiter, when one is configured, before a ban.
-// When it is out of tokens, the batch collected so far is applied before
-// waiting, so a limited stream still applies each decision as it is
-// admitted. It returns false when ctx ends while waiting.
-func (b *Bouncer) admit(ctx context.Context, batch *[]SyncJob) bool {
-	if b.limiter == nil {
-		return true
-	}
-	if len(*batch) > 0 && b.limiter.Tokens() < 1 {
-		ok := b.runJobs(ctx, *batch)
-		*batch = (*batch)[:0]
-		if !ok {
-			return false
-		}
-	}
-	return b.limiter.Wait(ctx) == nil
 }
 
 // runJobs hands jobs to the job handler and logs the ones that failed.
