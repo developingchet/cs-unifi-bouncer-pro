@@ -415,7 +415,7 @@ The list of traffic matching lists carries every member of every shard, several 
 
 ### LAPI resync
 
-Every `CROWDSEC_RESYNC_INTERVAL` (default 1 hour) the bouncer re-reads all active decisions with `GET /v1/decisions`, applies any that pass the filters but have no claim in bbolt, and releases the claims of decisions the list no longer holds. This recovers decisions the stream skipped: the LAPI stores `created_at` in whole seconds and compares it with a sub-second poll time, so a decision created in the same second as a poll is otherwise only delivered after a restart.
+Every `CROWDSEC_RESYNC_INTERVAL` (default 1 hour) the bouncer re-reads all active decisions with `GET /v1/decisions`, applies any that pass the filters but have no claim in bbolt, and releases the claims of decisions the list no longer holds. This recovers decisions the stream skipped: the LAPI stores `created_at` in whole seconds and compares it with a sub-second poll time, so a decision created in the same second as a poll is otherwise only delivered after a restart. A stream answer that breaks off is followed by a resync 30 seconds later, because the LAPI may count its changes as delivered.
 
 Deletions can be missed because the LAPI works out which decisions ended from the bouncer's last pull time, and a `GET /v1/decisions` moves that time when it is over a minute old. The resync's own request does, so it has to look for ended decisions itself. The readiness check and `diagnose` use `HEAD`, which leaves the time alone.
 

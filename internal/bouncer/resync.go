@@ -20,6 +20,12 @@ import (
 // decisions is tens of megabytes of JSON.
 const resyncTimeout = 2 * time.Minute
 
+// lostAnswerDelay is the wait from a lost stream answer to the resync that
+// makes up for it. It doubles with every failed attempt, up to the resync
+// interval, because a LAPI that keeps breaking off is not helped by requests
+// for its full list.
+var lostAnswerDelay = 30 * time.Second
+
 // The LAPI stream only returns decisions created after the bouncer's last
 // pull, and it compares a sub-second cursor with a created_at stored in whole
 // seconds. A decision created in the same second as a pull is therefore
@@ -31,16 +37,37 @@ const resyncTimeout = 2 * time.Minute
 // last pull time, from which the LAPI works out which decisions ended since
 // the previous poll. The resync therefore also releases the claims of
 // decisions the list no longer holds.
+//
+// A stream answer that broke off may have held changes the LAPI does not
+// repeat, so it is followed by a resync of its own.
 func (b *Bouncer) runPeriodicResync(ctx context.Context) {
 	ticker := time.NewTicker(b.cfg.CrowdSecResyncInterval)
 	defer ticker.Stop()
+	var recovery <-chan time.Time // set while a lost answer waits for its resync
+	delay := lostAnswerDelay
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-b.answerLost:
+			if recovery == nil {
+				recovery = time.After(delay)
+			}
+			continue
 		case <-ticker.C:
-			if err := b.resync(ctx); err != nil && ctx.Err() == nil {
-				b.log.Warn().Err(err).Msg("CrowdSec decision resync failed")
+		case <-recovery:
+		}
+		err := b.resync(ctx)
+		switch {
+		case err == nil:
+			recovery, delay = nil, lostAnswerDelay
+		case ctx.Err() != nil:
+			return
+		default:
+			b.log.Warn().Err(err).Msg("CrowdSec decision resync failed")
+			if recovery != nil {
+				delay = min(2*delay, b.cfg.CrowdSecResyncInterval)
+				recovery = time.After(delay)
 			}
 		}
 	}
