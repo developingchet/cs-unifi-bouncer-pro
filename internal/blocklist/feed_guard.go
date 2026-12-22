@@ -2,9 +2,13 @@ package blocklist
 
 import (
 	"bufio"
+	"cmp"
+	"encoding/binary"
 	"fmt"
 	"hash/maphash"
 	"io"
+	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/banstate"
@@ -88,7 +92,45 @@ func (m *Manager) scanFeed(body io.Reader, feed Feed) (feedScan, error) {
 	if err := scanner.Err(); err != nil {
 		return scan, fmt.Errorf("scan blocklist: %w", err)
 	}
+	if share := ipv4Coverage(scan.entries); share > float64(m.maxCoverage)/100 {
+		return scan, fmt.Errorf("blocklist covers %.0f%% of the IPv4 address space, over the limit of %d%%", share*100, m.maxCoverage)
+	}
 	return scan, nil
+}
+
+// ipv4Coverage returns the share of the IPv4 address space, from 0 to 1, that
+// entries cover together. Overlapping entries count once.
+func ipv4Coverage(entries []banstate.ClaimRequest) float64 {
+	type span struct{ first, last uint64 }
+	spans := make([]span, 0, len(entries))
+	for _, e := range entries {
+		if e.IPv6 {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(e.IP)
+		if err != nil {
+			addr, err := netip.ParseAddr(e.IP)
+			if err != nil {
+				continue
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if !prefix.Addr().Is4() {
+			continue
+		}
+		octets := prefix.Masked().Addr().As4()
+		first := uint64(binary.BigEndian.Uint32(octets[:]))
+		spans = append(spans, span{first, first + 1<<(32-prefix.Bits()) - 1})
+	}
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.first, b.first) })
+	var covered, next uint64 // next is the first address not counted yet
+	for _, s := range spans {
+		if first := max(s.first, next); first <= s.last {
+			covered += s.last - first + 1
+			next = s.last + 1
+		}
+	}
+	return float64(covered) / (1 << 32)
 }
 
 // unbannable reports whether a feed entry must be skipped: private,

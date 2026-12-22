@@ -190,6 +190,8 @@ The per-pair port and destination-IP filter lists (`crowdsec-ports-*`, `crowdsec
 
 At startup the bouncer logs a warning when the controller holds groups or lists named like its own that its database has no record of; see [Troubleshooting](TROUBLESHOOTING.md#log-warns-that-objects-exist-that-the-database-has-no-record-of).
 
+"Not shared" includes one prefix that begins with another. The part of `POLICY_NAME_TEMPLATE` or `RULE_NAME_TEMPLATE` before its first variable is what marks an unrecorded policy or rule as the instance's own, so an instance with the default prefix `crowdsec-policy-` deletes the policies of one that uses `crowdsec-policy-dmz-`. When two instances share a site, change the templates of both, as above.
+
 **Warning**: Changing templates in a running deployment renames managed objects. The bouncer will recreate them with the new names and may lose track of objects created under the old names. Plan renames carefully.
 
 ---
@@ -439,7 +441,7 @@ The stage names below are the `stage` label values of `crowdsec_unifi_decisions_
 | `3_origin` | Origins not in `CROWDSEC_ORIGINS` (when set) |
 | `4_scope` | Non-IP/CIDR scopes (ASN, country, etc.) |
 | `5_parse` | Decisions missing required fields (reason `missing_field`), invalid or malformed IP addresses (`parse_error`), and ranges broader than `/8` (IPv4) or `/32` (IPv6), which are never banned (`range_too_broad`). The same range limit applies to blocklist entries. |
-| `6_private` | RFC 1918, CGNAT (100.64.0.0/10), loopback, link-local, and ULA addresses |
+| `6_private` | Addresses that are not public unicast: RFC 1918, CGNAT (100.64.0.0/10), loopback, link-local, ULA, multicast, and reserved ranges |
 | `7_whitelist` | IPs matching `BLOCK_WHITELIST` |
 | `8_min_duration` | Bans with a zero or negative duration, and bans shorter than `BLOCK_MIN_DURATION` |
 
@@ -553,6 +555,7 @@ The bouncer can periodically fetch plain-text IP/CIDR blocklists from external U
 | `BLOCKLIST_REFRESH_INTERVAL` | `24h` | How often to re-fetch and re-apply each URL. Each successful fetch sets its bans to expire at `now + 2×BLOCKLIST_REFRESH_INTERVAL`, so an entry the feed drops lapses within two intervals. A failed fetch (error, non-200, or a 200 with no valid entries) extends the bans from the last good fetch instead, for up to `BAN_TTL` since that fetch. |
 | `BLOCKLIST_MIN_PREFIX_V4` | `8` | Shortest IPv4 prefix length accepted for a feed entry, from `8` to `32`. A broader range is skipped and counted as skipped in the fetch log. Applies to `BLOCKLIST_URLS` and the AbuseIPDB list, not to CrowdSec decisions. |
 | `BLOCKLIST_MIN_PREFIX_V6` | `32` | Shortest IPv6 prefix length accepted for a feed entry, from `32` to `128`. Same scope as the IPv4 setting. |
+| `BLOCKLIST_MAX_COVERAGE` | `25` | Largest share of the IPv4 address space, in percent, that one feed may cover, from `1` to `100`. A fetch over the limit fails and keeps the previous bans, so a compromised feed cannot ban most of the internet with many ranges that each pass `BLOCKLIST_MIN_PREFIX_V4`. Overlapping entries count once, after the country filter. Raise it only for a feed that lists very large countries. Same scope as the prefix settings. |
 
 ```bash
 # Fetch two external threat intelligence feeds every 12 hours
@@ -563,6 +566,8 @@ BLOCKLIST_REFRESH_INTERVAL=12h
 Each feed URL owns a separate ban claim. If CrowdSec or another feed still claims an IP, expiry of one feed's claim does not remove the firewall ban. Feed refreshes extend claim expiry to twice the refresh interval. A failed fetch keeps the feed's current bans (logged as "keeping bans from the last successful fetch"); once a feed has failed for longer than `BAN_TTL`, its bans are no longer extended and expire. Feed imports are logged with entry, new and skipped counts. Logs show only the feed scheme and host. Stored claim sources use an opaque SHA-256 key derived from the full URL and importer kind, so URL path tokens and query credentials are not stored in new claims. On the first start of 2.4 or later, old URL-based claims migrate while preserving their expiry. If multiple configured importers matched the same old claim, its original expiry is retained under an opaque legacy key until a fresh fetch establishes ownership.
 
 A fetch that looks damaged never prunes. A feed with a country filter whose entries are all rejected by that filter (a mistyped code, or a feed that stopped tagging its lines) is treated as a failed fetch and keeps its previous bans. A feed that lists fewer than half the entries it listed on its last full fetch, when that was at least 50, has its entries applied but nothing pruned, and its previous bans are kept as for a failed fetch. After a feed has stayed in either state for `BAN_TTL`, its old bans expire and the smaller list is accepted. The comparison uses the feed's size before the country filter, so narrowing a filter still releases the entries it now excludes.
+
+A feed URL that uses `http://` with a host other than the local one logs a warning at startup, because anyone on the network path can then change what is banned.
 
 A feed may hold at most 250,000 entries and 16 MiB; a larger response fails the fetch and keeps the previous bans. Feed entries pass the same private-range, range-size and `BLOCK_WHITELIST` checks as CrowdSec decisions.
 

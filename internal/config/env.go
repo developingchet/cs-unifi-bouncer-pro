@@ -171,6 +171,7 @@ func defaults() map[string]interface{} {
 		"blocklist_refresh_interval":     "24h",
 		"blocklist_min_prefix_v4":        decision.DefaultMinRangePrefixV4,
 		"blocklist_min_prefix_v6":        decision.DefaultMinRangePrefixV6,
+		"blocklist_max_coverage":         decision.DefaultMaxFeedCoverage,
 		"abuseipdb_refresh_interval":     "6h",
 		"decision_rate_limit":            0,
 		"decision_burst_size":            1000,

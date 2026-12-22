@@ -148,7 +148,7 @@ A ban runs every stage in order; a deletion runs only stages 1, 4 and 5.
 | `3_origin` | Origin not in `CROWDSEC_ORIGINS` (when set) | Optionally restrict to selected decision origins |
 | `4_scope` | Scope is not `ip` or `range` | UniFi accepts only IP addresses and CIDRs |
 | `5_parse` | Required field missing (`missing_field`), IP malformed (`parse_error`), or range broader than `/8` IPv4 / `/32` IPv6 (`range_too_broad`) | Reject garbage values and oversized ranges from upstream |
-| `6_private` | Address is RFC 1918, CGNAT (100.64.0.0/10), loopback, link-local or ULA | Private addresses must not be blocked at the network edge |
+| `6_private` | Address is RFC 1918, CGNAT (100.64.0.0/10), loopback, link-local, ULA, multicast or reserved | Such addresses must not be blocked at the network edge |
 | `7_whitelist` | Address overlaps `BLOCK_WHITELIST` | Trusted ranges, such as the site's own WAN address |
 | `8_min_duration` | Ban duration is not positive, or below `BLOCK_MIN_DURATION` | Drop expired and short test decisions |
 

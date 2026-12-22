@@ -2,12 +2,36 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/webhook"
 )
+
+// InsecureFeedWarnings returns a warning for each setting that fetches a feed
+// over http:// from another host, where anyone on the path can add or remove
+// bans. Entries are named by position, never echoed: these URLs often carry
+// tokens.
+func (c *Config) InsecureFeedWarnings() []string {
+	const reason = " uses http:// with a non-loopback host; anyone on the network path can change which addresses are banned, use https://"
+	var warnings []string
+	for i, raw := range c.BlocklistURLs {
+		if isPlaintextRemote(raw) {
+			warnings = append(warnings, fmt.Sprintf("BLOCKLIST_URLS entry %d%s", i+1, reason))
+		}
+	}
+	if isPlaintextRemote(c.AbuseIPDBURL()) {
+		warnings = append(warnings, "ABUSEIPDB_URL"+reason)
+	}
+	return warnings
+}
+
+func isPlaintextRemote(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Scheme, "http") && !isLoopbackHost(u.Hostname())
+}
 
 // validateFeeds checks the blocklist import and webhook notification settings.
 func (c *Config) validateFeeds() error {
@@ -25,6 +49,9 @@ func (c *Config) validateFeeds() error {
 	}
 	if c.BlocklistMinPrefixV6 < decision.DefaultMinRangePrefixV6 || c.BlocklistMinPrefixV6 > 128 {
 		return fmt.Errorf("BLOCKLIST_MIN_PREFIX_V6 must be between %d and 128; got %d", decision.DefaultMinRangePrefixV6, c.BlocklistMinPrefixV6)
+	}
+	if c.BlocklistMaxCoverage < 1 || c.BlocklistMaxCoverage > 100 {
+		return fmt.Errorf("BLOCKLIST_MAX_COVERAGE must be between 1 and 100; got %d", c.BlocklistMaxCoverage)
 	}
 	if err := c.validateAbuseIPDB(); err != nil {
 		return err

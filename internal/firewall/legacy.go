@@ -274,6 +274,9 @@ func (lm *LegacyManager) ensureRule(ctx context.Context, site string, desired co
 		if lookupErr != nil || !found {
 			return false, fmt.Errorf("create legacy rule %s: %w", name, err)
 		}
+		if err := lm.checkRuleDescription(recovered); err != nil {
+			return false, err
+		}
 		lm.log.Warn().Str("rule", name).Str("id", recovered.ID).
 			Msg("legacy rule already exists (conflict); recovering it")
 		if err := setCachedPolicy(lm.store, site, name, storage.PolicyRecord{UnifiID: recovered.ID, Site: site, Mode: "legacy"}); err != nil {
@@ -342,6 +345,17 @@ func ruleIndexBand(index int) (low, high int) {
 	return 1, 99999
 }
 
+// checkRuleDescription returns an error when r, which has the name of one of
+// the bouncer's rules but no record, belongs to someone else. The classic API
+// does not store descriptions, so an empty one is the bouncer's own rule; only
+// a different description is foreign.
+func (lm *LegacyManager) checkRuleDescription(r controller.FirewallRule) error {
+	if r.Description != "" && r.Description != lm.cfg.Description {
+		return fmt.Errorf("rule %s exists with a different description", r.Name)
+	}
+	return nil
+}
+
 // ownsRecordedRule reports whether r, the rule recorded as name, is still the
 // bouncer's: it has that name, or was only renamed in the UniFi UI and still
 // has a block action, the managed or no description (the classic API does not
@@ -385,10 +399,8 @@ func (lm *LegacyManager) resolveRuleID(site string, desired controller.FirewallR
 		if candidate.Name != name {
 			continue
 		}
-		// The classic API does not store descriptions, so an empty one is
-		// the bouncer's own rule; only a different description is foreign.
-		if candidate.Description != "" && candidate.Description != lm.cfg.Description {
-			return "", fmt.Errorf("rule %s exists with a different description", name)
+		if err := lm.checkRuleDescription(candidate); err != nil {
+			return "", err
 		}
 		if err := setCachedPolicy(lm.store, site, name, storage.PolicyRecord{UnifiID: candidate.ID, Site: site, Mode: "legacy"}); err != nil {
 			return "", fmt.Errorf("cache existing rule %s: %w", name, err)

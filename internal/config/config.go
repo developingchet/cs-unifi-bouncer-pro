@@ -145,6 +145,9 @@ type Config struct {
 	// CrowdSec decisions.
 	BlocklistMinPrefixV4 int `koanf:"blocklist_min_prefix_v4"`
 	BlocklistMinPrefixV6 int `koanf:"blocklist_min_prefix_v6"`
+	// BlocklistMaxCoverage is the largest share of the IPv4 address space, in
+	// percent, one feed may cover. It has the same scope.
+	BlocklistMaxCoverage int `koanf:"blocklist_max_coverage"`
 
 	// AbuseIPDB feed (github.com/borestad/blocklist-abuseipdb)
 	AbuseIPDBList            string        `koanf:"abuseipdb_list"`

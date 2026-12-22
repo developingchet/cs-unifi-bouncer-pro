@@ -254,6 +254,13 @@ const (
 	DefaultMinRangePrefixV6 = 32
 )
 
+// DefaultMaxFeedCoverage is the largest share of the IPv4 address space, in
+// percent, one blocklist feed may cover. Lists of attackers cover well under
+// 1%, while a feed that lists most /8 ranges, each of which is narrow enough
+// on its own, would cut off the internet. IPv6 needs no such limit: as many /32
+// ranges as a feed may hold are below 0.1% of the global unicast space.
+const DefaultMaxFeedCoverage = 25
+
 // TooBroad reports whether value is a range broader than /8 (IPv4) or /32
 // (IPv6). A single address is never too broad.
 func TooBroad(value string, ipv6 bool) bool {
