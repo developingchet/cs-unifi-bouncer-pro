@@ -181,6 +181,10 @@ func (m *managerImpl) recordControllerSuccess() {
 // error messages) and records whether its shards were flushed cleanly.
 var ErrSyncDeferred = errors.New("controller writes queued for retry")
 
+// ErrSyncBusy is the ErrSyncDeferred of a site that SyncDirty skipped because
+// a reconcile or another flush was running.
+var ErrSyncBusy = fmt.Errorf("%w: another sync is running", ErrSyncDeferred)
+
 type dirtyFamily struct {
 	name   string
 	sm     *ShardManager
@@ -241,7 +245,7 @@ func (m *managerImpl) SyncDirty(ctx context.Context, sites []string) error {
 			// Reconcile flushes dirty shards itself, and anything it misses is
 			// flushed on the next tick, so this is routine rather than an error.
 			m.log.Debug().Str("site", site).Msg("SyncDirty: deferring site flush while reconcile runs")
-			syncErrors = append(syncErrors, fmt.Errorf("site %s: %w", site, ErrSyncDeferred))
+			syncErrors = append(syncErrors, fmt.Errorf("site %s: %w", site, ErrSyncBusy))
 			continue
 		}
 		synced, errs := m.flushSite(ctx, site, v4, v6)
