@@ -343,7 +343,7 @@ func TestBaseline_LooserFilters(t *testing.T) {
 	h.Submit(bans[:2], testStart, true)
 	h.waitStatus("the baseline", func(s Status) bool { return s.BaselineDone })
 	h.submit(bans[2:]...)
-	h.waitDrained()
+	eventually(t, "every ban to be known", func() bool { return keyCount(t, h.store, bucketHandled) == len(bans) })
 
 	h.restart(func(c *Config) {
 		c.ReportManual, c.Whitelist, c.ScenarioExclude, c.MinDuration = true, nil, nil, 0
