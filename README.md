@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/developingchet/cs-unifi-bouncer-pro/main/docs/logo.png" width="590" alt="CrowdSec Unifi Bouncer Logo" style="max-width: 100%; height: auto;">
+  <img src=".github/logo.webp" width="240" alt="Three llamas guarding a UniFi gateway">
 </p>
 
 # cs-unifi-bouncer-pro
