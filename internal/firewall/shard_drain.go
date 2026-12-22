@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -47,34 +48,21 @@ func (sm *ShardManager) forgetShardMetrics(shard *Shard) {
 	}
 }
 
-// RemoveTail removes the last shard from in-memory slice and bbolt.
-// Call only after the API group has been successfully deleted.
+// removeDeleted removes the shard at index, whose object id was deleted on
+// UniFi, from the in-memory slice and bbolt. New pending shards can have
+// appeared while the DELETE was in flight, so it need not be the last one.
 //
 // Bans are applied without waiting for a prune, so one can still land in the
-// tail between PrunableTail and the group deletion. Such members are placed
+// shard between PrunableTail and the group deletion. Such members are placed
 // again in the remaining shards, or in a new pending shard, and are written
 // to the controller by the next flush.
-func (sm *ShardManager) RemoveTail() error { return sm.removeDeleted("", -1) }
-
-// removeDeleted detaches the exact object deleted on UniFi. New pending
-// shards can have appeared while the DELETE was in flight.
 func (sm *ShardManager) removeDeleted(id string, index int) error {
 	sm.mu.Lock()
 	family := sm.fam
-	n := len(family.Shards)
-	if n == 0 {
+	pos := slices.IndexFunc(family.Shards, func(s *Shard) bool { return s.Index == index && s.ID == id })
+	if pos < 0 {
 		sm.mu.Unlock()
-		return nil
-	}
-	pos := n - 1
-	if index >= 0 {
-		for pos >= 0 && (family.Shards[pos].Index != index || family.Shards[pos].ID != id) {
-			pos--
-		}
-		if pos < 0 {
-			sm.mu.Unlock()
-			return fmt.Errorf("deleted shard %d changed identity", index)
-		}
+		return fmt.Errorf("deleted shard %d changed identity", index)
 	}
 	last := family.Shards[pos]
 	name, nameErr := sm.namer.GroupName(NameData{Family: Family(sm.ipv6), Index: last.Index, Site: sm.site})

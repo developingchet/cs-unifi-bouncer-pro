@@ -18,7 +18,6 @@ import (
 
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/metrics"
 	"github.com/rs/zerolog"
-	"golang.org/x/net/publicsuffix"
 )
 
 // ClientConfig holds parameters for constructing a UniFi HTTP client.
@@ -96,7 +95,7 @@ func NewClient(ctx context.Context, cfg ClientConfig, log zerolog.Logger) (Contr
 		DisableKeepAlives:     false,
 	}
 
-	jar, err := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, fmt.Errorf("create cookie jar: %w", err)
 	}

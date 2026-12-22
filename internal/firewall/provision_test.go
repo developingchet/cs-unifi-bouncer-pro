@@ -12,6 +12,12 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// isProvisionFailure reports whether err only concerns individual shards.
+func isProvisionFailure(err error) bool {
+	var spe *ShardProvisionError
+	return errors.As(err, &spe)
+}
+
 func TestShardProvisionError_Shards(t *testing.T) {
 	boom := errors.New("refused")
 	err := provisionFailure([]error{
@@ -63,7 +69,7 @@ func TestEnsurePolicies_OneRefusedShardDoesNotOrphanTheRest(t *testing.T) {
 	// The mock fails the next call only: shard 0 (two IPs) is refused.
 	ctrl.SetError("CreateZonePolicy", errors.New("UniFi API returned HTTP 400: refused"))
 	err := zm.EnsurePolicies(ctx, site, sm, nil)
-	if !IsShardProvisionError(err) {
+	if !isProvisionFailure(err) {
 		t.Fatalf("EnsurePolicies error = %v, want a ShardProvisionError", err)
 	}
 	if policies, _ := ctrl.ListZonePolicies(ctx, site); len(policies) != 1 {
@@ -91,13 +97,10 @@ func TestEnsurePolicies_OneRefusedShardDoesNotOrphanTheRest(t *testing.T) {
 func TestShardProvisionError(t *testing.T) {
 	inner := errors.New("refused")
 	err := provisionFailure([]error{inner})
-	if !IsShardProvisionError(err) || !errors.Is(err, inner) {
+	if !isProvisionFailure(err) || !errors.Is(err, inner) {
 		t.Fatalf("provisionFailure = %v, want a ShardProvisionError wrapping %v", err, inner)
 	}
 	if provisionFailure(nil) != nil {
 		t.Error("provisionFailure(nil) != nil")
-	}
-	if IsShardProvisionError(errors.New("list failed")) {
-		t.Error("plain error reported as a shard provision error")
 	}
 }

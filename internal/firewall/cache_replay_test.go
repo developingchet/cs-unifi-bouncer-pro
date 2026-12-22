@@ -54,7 +54,7 @@ func TestEnsureShards_CachedMembersAreCheckedAgainstBanStore(t *testing.T) {
 				t.Fatalf("EnsureShards: %v", err)
 			}
 
-			members := sm.AllMembers()
+			members := shardMembers(sm)
 			if !slices.Equal(members, []string{live}) {
 				t.Errorf("members = %v, want only %s: %s is no longer banned", members, live, expired)
 			}

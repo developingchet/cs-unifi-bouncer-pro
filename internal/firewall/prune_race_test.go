@@ -145,7 +145,7 @@ func TestBanAppliedWhileTailShardIsPrunedIsKept(t *testing.T) {
 	}
 }
 
-func TestRemoveTailRequeuesMembersAddedBeforeRemoval(t *testing.T) {
+func TestRemoveDeletedRequeuesMembersAddedBeforeRemoval(t *testing.T) {
 	ctx := context.Background()
 	ctrl := testutil.NewMockController()
 	sm := NewShardManager(testSite, false, 1, testNamer(t), ctrl, testutil.NewMockStore(), zerolog.Nop(), 0, false, "legacy")
@@ -158,7 +158,8 @@ func TestRemoveTailRequeuesMembersAddedBeforeRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	sm.RemoveIP("198.51.100.2")
-	if _, _, ok := sm.PrunableTail(); !ok {
+	id, idx, ok := sm.PrunableTail()
+	if !ok {
 		t.Fatal("tail shard is not prunable")
 	}
 	// A ban lands in the tail between the prunable check and the removal.
@@ -166,11 +167,11 @@ func TestRemoveTailRequeuesMembersAddedBeforeRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := sm.RemoveTail(); err != nil {
+	if err := sm.removeDeleted(id, idx); err != nil {
 		t.Fatal(err)
 	}
 	if !sm.Contains("198.51.100.3") || !sm.Contains("198.51.100.1") {
-		t.Fatalf("members after removal = %v, want both bans kept", sm.AllMembers())
+		t.Fatalf("members after removal = %v, want both bans kept", shardMembers(sm))
 	}
 	if refs := sm.GroupRefs(); len(refs) != 1 {
 		t.Errorf("active shards = %+v, want the first only; the re-queued ban waits in a new shard", refs)

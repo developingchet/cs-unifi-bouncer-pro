@@ -429,7 +429,7 @@ func (m *managerImpl) pruneEmptyTailShards(ctx context.Context, site string, v4,
 
 			// Finalize: remove from in-memory + bbolt
 			if err := e.sm.removeDeleted(unifiID, shardIdx); err != nil {
-				m.log.Warn().Err(err).Msg("RemoveTail bbolt error")
+				m.log.Warn().Err(err).Msg("failed to remove the record of a pruned shard")
 			}
 
 			m.log.Info().Str("site", site).Bool("ipv6", e.ipv6).Int("shard", shardIdx).

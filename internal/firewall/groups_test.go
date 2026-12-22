@@ -162,7 +162,7 @@ func TestEnsureShards_RecoversSparseAPIOnlyGroups(t *testing.T) {
 	if !sm.Contains("2.2.2.2") {
 		t.Fatal("API-only shard member was not adopted")
 	}
-	if cached, err := store.GetGroup(cacheKey(testSite, "crowdsec-block-v4-3")); err != nil || cached == nil || cached.UnifiID != "group-3" {
+	if cached, err := groupRecord(store, cacheKey(testSite, "crowdsec-block-v4-3")); err != nil || cached == nil || cached.UnifiID != "group-3" {
 		t.Fatalf("recovered cache = %+v, %v", cached, err)
 	}
 	if err := sm.AddIP(context.Background(), "3.3.3.3"); err != nil {
@@ -196,12 +196,12 @@ func TestEnsureShards_SameNameAcrossSites(t *testing.T) {
 		if !sm.Contains(tc.ip) {
 			t.Fatalf("%s did not load its own group", tc.site)
 		}
-		rec, err := store.GetGroup(cacheKey(tc.site, name))
+		rec, err := groupRecord(store, cacheKey(tc.site, name))
 		if err != nil || rec == nil || rec.UnifiID != tc.id {
 			t.Fatalf("%s cache: %+v, %v", tc.site, rec, err)
 		}
 	}
-	if rec, err := store.GetGroup(name); err != nil || rec != nil {
+	if rec, err := groupRecord(store, name); err != nil || rec != nil {
 		t.Fatalf("unscoped record remains: %+v, %v", rec, err)
 	}
 }
@@ -251,7 +251,7 @@ func TestAdd_Basic(t *testing.T) {
 }
 
 // TestAdd_Idempotent verifies that adding the same IP twice results in only
-// one copy in AllMembers.
+// one copy across the shards.
 func TestAdd_Idempotent(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
@@ -264,7 +264,7 @@ func TestAdd_Idempotent(t *testing.T) {
 	_, _ = sm.Add(context.Background(), "10.0.0.1")
 	_, _ = sm.Add(context.Background(), "10.0.0.1")
 
-	members := sm.AllMembers()
+	members := shardMembers(sm)
 	count := 0
 	for _, m := range members {
 		if m == "10.0.0.1" {
@@ -272,7 +272,7 @@ func TestAdd_Idempotent(t *testing.T) {
 		}
 	}
 	if count != 1 {
-		t.Errorf("AllMembers contains %d copies of 10.0.0.1; want 1", count)
+		t.Errorf("shards hold %d copies of 10.0.0.1; want 1", count)
 	}
 }
 
@@ -412,9 +412,9 @@ func TestFlushDirty_APIError(t *testing.T) {
 	}
 }
 
-// TestAllMembers_AcrossShards verifies that when two shards exist, AllMembers
-// returns IPs from both shards.
-func TestAllMembers_AcrossShards(t *testing.T) {
+// TestAdd_KeepsEveryMemberAcrossShards verifies that bans that overflow into a
+// second shard are each held by exactly one shard.
+func TestAdd_KeepsEveryMemberAcrossShards(t *testing.T) {
 	const capacity = 2
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
@@ -431,9 +431,9 @@ func TestAllMembers_AcrossShards(t *testing.T) {
 		}
 	}
 
-	members := sm.AllMembers()
+	members := shardMembers(sm)
 	if len(members) != len(ips) {
-		t.Errorf("AllMembers len: got %d, want %d", len(members), len(ips))
+		t.Errorf("members across shards: got %d, want %d", len(members), len(ips))
 	}
 
 	memberSet := make(map[string]struct{}, len(members))
@@ -442,7 +442,7 @@ func TestAllMembers_AcrossShards(t *testing.T) {
 	}
 	for _, ip := range ips {
 		if _, ok := memberSet[ip]; !ok {
-			t.Errorf("AllMembers missing %q", ip)
+			t.Errorf("no shard holds %q", ip)
 		}
 	}
 }
@@ -643,9 +643,9 @@ func TestPrunableTail(t *testing.T) {
 	})
 }
 
-// TestRemoveTail verifies that RemoveTail shrinks the shard slice and removes
-// the group from bbolt.
-func TestRemoveTail(t *testing.T) {
+// TestRemoveDeleted verifies that removing a pruned shard shrinks the shard
+// slice and deletes its group record from bbolt.
+func TestRemoveDeleted(t *testing.T) {
 	ctrl := testutil.NewMockController()
 	store := newBboltStore(t)
 	sm := newV4ShardManager(t, 1, ctrl, store)
@@ -668,15 +668,22 @@ func TestRemoveTail(t *testing.T) {
 	}
 
 	if got := len(sm.GroupIDs()); got != 2 {
-		t.Fatalf("expected 2 shards before RemoveTail; got %d", got)
+		t.Fatalf("expected 2 shards before the removal; got %d", got)
 	}
 
-	if err := sm.RemoveTail(); err != nil {
-		t.Fatalf("RemoveTail: %v", err)
+	id, idx, ok := sm.PrunableTail()
+	if !ok || idx != 1 {
+		t.Fatalf("PrunableTail = %d, %v; want shard 1", idx, ok)
+	}
+	if err := sm.removeDeleted(id, idx); err != nil {
+		t.Fatalf("removeDeleted: %v", err)
 	}
 
 	if got := len(sm.GroupIDs()); got != 1 {
-		t.Errorf("expected 1 shard after RemoveTail; got %d", got)
+		t.Errorf("expected 1 shard after the removal; got %d", got)
+	}
+	if rec, err := groupRecord(store, cacheKey(testSite, "crowdsec-block-v4-1")); err != nil || rec != nil {
+		t.Errorf("record of the removed shard = %+v, %v; want none", rec, err)
 	}
 }
 
@@ -836,7 +843,7 @@ func TestSyncShard_SendsPlaceholderWhenEmpty(t *testing.T) {
 	if err := sm.saveShardRecords(); err != nil {
 		t.Fatalf("saveShardRecords: %v", err)
 	}
-	rec, err := store.GetGroup(cacheKey(testSite, "crowdsec-block-v4-0"))
+	rec, err := groupRecord(store, cacheKey(testSite, "crowdsec-block-v4-0"))
 	if err != nil || rec == nil || len(rec.Members) != 0 {
 		t.Fatalf("placeholder leaked into cache: %+v, %v", rec, err)
 	}
@@ -952,9 +959,9 @@ func TestSyncShard_PutNotFound_ResetsToPending(t *testing.T) {
 	}
 
 	// bbolt record must have empty UnifiID.
-	rec, err := store.GetGroup(cacheKey(testSite, shardName))
+	rec, err := groupRecord(store, cacheKey(testSite, shardName))
 	if err != nil {
-		t.Fatalf("store.GetGroup: %v", err)
+		t.Fatalf("group record: %v", err)
 	}
 	if rec != nil && rec.UnifiID != "" {
 		t.Errorf("bbolt UnifiID: got %q, want empty", rec.UnifiID)

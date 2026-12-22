@@ -205,7 +205,7 @@ func TestReviewCachedWrongType(t *testing.T) {
 	c.SetTMLs(testSite, []controller.TrafficMatchingList{{ID: "port-list", Name: name, Type: "PORTS", Items: []controller.TrafficMatchingListItem{{Type: "PORT_NUMBER", Value: "443"}}}})
 	sm := NewShardManager(testSite, false, 100, zoneTestNamer(t), c, s, zerolog.Nop(), 0, false, "zone")
 	if err := sm.EnsureShards(ctx); err == nil && sm.GroupIDAt(0) == "port-list" {
-		t.Errorf("reused a PORTS list as an address shard, members=%v", sm.AllMembers())
+		t.Errorf("reused a PORTS list as an address shard, members=%v", shardMembers(sm))
 	}
 }
 

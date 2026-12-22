@@ -589,7 +589,7 @@ All log output is written to stderr through a `RedactWriter` that applies regexp
 | Image signing | Cosign keyless OIDC; CycloneDX SBOM on every release |
 | CVE scanning | Trivy blocks release on HIGH/CRITICAL fixable CVEs |
 
-See [SECURITY.md](../SECURITY.md) and [COMPLIANCE.md](../COMPLIANCE.md) for details.
+See [SECURITY.md](../SECURITY.md) for details.
 
 ---
 

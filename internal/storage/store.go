@@ -70,7 +70,6 @@ type Store interface {
 	BanKeys() (map[string]struct{}, error)
 
 	// Group cache
-	GetGroup(name string) (*GroupRecord, error)
 	SetGroup(name string, rec GroupRecord) error
 	DeleteGroup(name string) error
 	ListGroups() (map[string]GroupRecord, error)
