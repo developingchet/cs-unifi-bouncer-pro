@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ type fakeSyncer struct {
 	mu           sync.Mutex
 	syncs        int
 	syncErr      error
+	busy         int // SyncDirty calls that find another sync running
 	reconciles   int
 	reconcileRes *firewall.ReconcileResult
 	reconcileErr error
@@ -35,6 +37,9 @@ func (f *fakeSyncer) SyncDirty(context.Context, []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncs++
+	if f.syncs <= f.busy {
+		return fmt.Errorf("site default: %w", firewall.ErrSyncBusy)
+	}
 	return f.syncErr
 }
 
@@ -201,6 +206,36 @@ func TestControlBan(t *testing.T) {
 	}
 	if f.syncer.syncs != 1 {
 		t.Errorf("SyncDirty called %d times, want 1", f.syncer.syncs)
+	}
+}
+
+func TestControlUnbanWaitsForRunningSync(t *testing.T) {
+	f := newControlFixture(t)
+	if got := f.call(ControlBanPath, `{"ip":"198.51.100.7"}`, callOpts{}).Code; got != http.StatusOK {
+		t.Fatalf("ban: status = %d", got)
+	}
+	f.syncer.syncs, f.syncer.busy = 0, 2
+	w := f.call(ControlUnbanPath, `{"ip":"198.51.100.7"}`, callOpts{})
+	var resp ControlResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.SyncError != "" || f.syncer.syncs != 3 {
+		t.Errorf("sync error %q after %d SyncDirty calls, want none after 3", resp.SyncError, f.syncer.syncs)
+	}
+}
+
+func TestManualBanReportsSyncThatStaysBusy(t *testing.T) {
+	f := newControlFixture(t)
+	f.syncer.busy = 1000
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	res, err := f.control.state.Load().actions.Ban(ctx, "198.51.100.7", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(res.SyncErr, firewall.ErrSyncBusy) {
+		t.Errorf("SyncErr = %v, want ErrSyncBusy", res.SyncErr)
 	}
 }
 

@@ -62,8 +62,8 @@ func TestReviewBusyFlush(t *testing.T) {
 	}
 	err := m.SyncDirty(ctx, sites)
 	t.Logf("err=%v dirty=%d writes=%d", err, m.v4Mgrs[testSite].countDirty(), ctrl.Calls("UpdateFirewallGroup"))
-	if err == nil && m.v4Mgrs[testSite].countDirty() > 0 {
-		t.Error("deferred flush reported success")
+	if !errors.Is(err, ErrSyncBusy) || !errors.Is(err, ErrSyncDeferred) {
+		t.Errorf("SyncDirty during another sync = %v, want ErrSyncBusy, an ErrSyncDeferred", err)
 	}
 }
 
