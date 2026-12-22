@@ -17,6 +17,10 @@ import (
 // history events carry.
 const ManualOrigin = "manual"
 
+// syncBusyRetry is the pause between attempts to write a manual ban or unban
+// while another sync runs.
+const syncBusyRetry = 250 * time.Millisecond
+
 // InvalidRequestError reports a manual request refused before anything
 // changed: an unparsable address, a guarded range, a bad duration.
 type InvalidRequestError struct{ Err error }
@@ -182,11 +186,23 @@ func (a *ManualActions) Reconcile(ctx context.Context) (*firewall.ReconcileResul
 	return a.Firewall.Reconcile(ctx, a.Sites)
 }
 
+// sync writes the change to UniFi. A reconcile can hold writes back for
+// several seconds, so sync waits for it until ctx ends.
 func (a *ManualActions) sync(ctx context.Context) error {
-	if err := a.Firewall.SyncDirty(ctx, a.Sites); err != nil {
+	for {
+		err := a.Firewall.SyncDirty(ctx, a.Sites)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, firewall.ErrSyncBusy) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(syncBusyRetry):
+				continue
+			}
+		}
 		return fmt.Errorf("write to UniFi: %w", err)
 	}
-	return nil
 }
 
 // record adds a history event. A dry run records nothing, and a failed write
