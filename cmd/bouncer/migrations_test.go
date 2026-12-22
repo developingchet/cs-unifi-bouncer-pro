@@ -72,6 +72,13 @@ func (f *unbanRecorder) ApplyUnban(_ context.Context, _, ip string, _ bool) erro
 	return nil
 }
 
+// releaseBan runs one release through the batch path that the decision stream
+// and the janitor use, and reports whether it lifted the ban.
+func releaseBan(claims *banstate.Manager, req banstate.ReleaseRequest, expire bool) (bool, error) {
+	removed, err := claims.ReleaseBatch(context.Background(), []banstate.ReleaseRequest{req}, expire)
+	return removed[0], err
+}
+
 func TestUpgradeFrom1x(t *testing.T) {
 	dir := t.TempDir()
 	expiry := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
@@ -109,7 +116,7 @@ func TestUpgradeFrom1x(t *testing.T) {
 		t.Fatal(err)
 	}
 	retireLegacyClaims(claims, zerolog.Nop())()
-	if removed, err := claims.Release(ctx, decidedBan, upgradeDecision); err != nil || !removed {
+	if removed, err := releaseBan(claims, banstate.ReleaseRequest{IP: decidedBan, Source: upgradeDecision}, false); err != nil || !removed {
 		t.Fatalf("decision deletion left the 1.x ban: removed=%v err=%v", removed, err)
 	}
 	if entry, err := store.BanGet(undecidedBan); err != nil || entry == nil || entry.Claims[banstate.LegacyClaim].IsZero() {
@@ -185,10 +192,10 @@ func TestRollbackLeavesNoUnexpirableBans(t *testing.T) {
 		t.Fatal(err)
 	}
 	retireLegacyClaims(claims, zerolog.Nop())()
-	if removed, err := claims.Release(ctx, rolledBackDecided, upgradeDecision); err != nil || !removed {
+	if removed, err := releaseBan(claims, banstate.ReleaseRequest{IP: rolledBackDecided, Source: upgradeDecision}, false); err != nil || !removed {
 		t.Fatalf("decision deletion left the ban 1.x stored: removed=%v err=%v", removed, err)
 	}
-	if removed, err := claims.Expire(ctx, rolledBackExpired); err != nil || !removed {
+	if removed, err := releaseBan(claims, banstate.ReleaseRequest{IP: rolledBackExpired}, true); err != nil || !removed {
 		t.Fatalf("expired ban 1.x stored was kept: removed=%v err=%v", removed, err)
 	}
 	if len(fw.unbanned) != 2 {

@@ -60,40 +60,6 @@ func latestExpiry(claims map[string]time.Time) time.Time {
 	return latest
 }
 
-func (m *Manager) Release(ctx context.Context, ip, source string) (bool, error) {
-	if source == "" {
-		return false, errSourceRequired
-	}
-	if m.dryRun {
-		return false, nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	entry, err := m.store.BanGet(ip)
-	if err != nil || entry == nil {
-		return false, err
-	}
-	claims := claimsFor(*entry)
-	if _, found := claims[source]; !found {
-		return false, nil
-	}
-	delete(claims, source)
-	if active(claims, time.Now().UTC()) {
-		entry.Claims = claims
-		entry.DecisionEnds = decisionEndsFor(*entry)
-		entry.ExpiresAt = latestExpiry(claims)
-		return false, m.store.BanPut(ip, *entry)
-	}
-	if err := m.apply(ctx, ip, entry.IPv6, false); err != nil {
-		return false, err
-	}
-	if err := m.store.BanDelete(ip); err != nil {
-		return false, fmt.Errorf("delete ban: %w", err)
-	}
-	return true, nil
-}
-
 // ReleaseAll removes every claim for an explicit manual unban.
 func (m *Manager) ReleaseAll(ctx context.Context, ip string, ipv6 bool) (bool, error) {
 	if m.dryRun {
@@ -113,50 +79,6 @@ func (m *Manager) ReleaseAll(ctx context.Context, ip string, ipv6 bool) (bool, e
 	}
 	if err := m.store.BanDelete(ip); err != nil {
 		return false, fmt.Errorf("delete ban: %w", err)
-	}
-	return true, nil
-}
-
-func (m *Manager) Expire(ctx context.Context, ip string) (bool, error) {
-	if m.dryRun {
-		return false, nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	entry, err := m.store.BanGet(ip)
-	if err != nil || entry == nil {
-		return false, err
-	}
-	now := time.Now().UTC()
-	claims := claimsFor(*entry)
-	if len(claims) == 0 {
-		// A ban without claims was stored by 1.x and not yet converted. It
-		// holds a legacy claim that ends with the ban, as ClaimLegacyBans
-		// would record it.
-		claims[LegacyClaim] = entry.ExpiresAt
-	}
-	changed := false
-	for source, expiry := range claims {
-		if !expiry.IsZero() && !expiry.After(now) {
-			delete(claims, source)
-			changed = true
-		}
-	}
-	if !changed {
-		return false, nil
-	}
-	if len(claims) > 0 {
-		entry.Claims = claims
-		entry.DecisionEnds = decisionEndsFor(*entry)
-		entry.ExpiresAt = latestExpiry(claims)
-		return false, m.store.BanPut(ip, *entry)
-	}
-	if err := m.apply(ctx, ip, entry.IPv6, false); err != nil {
-		return false, err
-	}
-	if err := m.store.BanDelete(ip); err != nil {
-		return false, fmt.Errorf("delete expired ban: %w", err)
 	}
 	return true, nil
 }

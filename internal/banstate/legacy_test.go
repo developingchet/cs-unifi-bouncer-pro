@@ -43,7 +43,7 @@ func TestReleaseIgnoresBanWithoutClaims(t *testing.T) {
 	}
 	fw := &recordingFirewall{}
 	manager := New(store, fw, []string{"default"}, false)
-	if removed, err := manager.Release(context.Background(), "203.0.113.32", "crowdsec:id:9"); err != nil || removed {
+	if removed, err := release(manager, "203.0.113.32", "crowdsec:id:9"); err != nil || removed {
 		t.Fatalf("release of an unclaimed source removed the ban: removed=%v err=%v", removed, err)
 	}
 	if fw.unbans != 0 {
@@ -72,14 +72,14 @@ func TestRetiredLegacyClaimLetsDecisionLiftBan(t *testing.T) {
 		t.Fatalf("RetireLegacyClaims = %d, %v; want 1", retired, err)
 	}
 	fw.unbanError = errors.New("controller unavailable")
-	if _, err := manager.Release(ctx, ip, "crowdsec:id:9"); err == nil {
+	if _, err := release(manager, ip, "crowdsec:id:9"); err == nil {
 		t.Fatal("expected firewall error")
 	}
 	if entry, err := store.BanGet(ip); err != nil || entry == nil {
 		t.Fatalf("ban removed after failed unban: entry=%v err=%v", entry, err)
 	}
 	fw.unbanError = nil
-	if removed, err := manager.Release(ctx, ip, "crowdsec:id:9"); err != nil || !removed {
+	if removed, err := release(manager, ip, "crowdsec:id:9"); err != nil || !removed {
 		t.Fatalf("1.x ban survived decision deletion: removed=%v err=%v", removed, err)
 	}
 	if fw.unbans != 1 {

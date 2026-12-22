@@ -31,6 +31,20 @@ func (f *recordingFirewall) ApplyUnban(context.Context, string, string, bool) er
 	return nil
 }
 
+// release drops source's claim on ip as the deletion of a decision does, and
+// reports whether that lifted the ban.
+func release(m *Manager, ip, source string) (bool, error) {
+	removed, err := m.ReleaseBatch(context.Background(), []ReleaseRequest{{IP: ip, Source: source}}, false)
+	return removed[0], err
+}
+
+// expire drops the claims on ip that have run out as the janitor does, and
+// reports whether that lifted the ban.
+func expire(m *Manager, ip string) (bool, error) {
+	removed, err := m.ReleaseBatch(context.Background(), []ReleaseRequest{{IP: ip}}, true)
+	return removed[0], err
+}
+
 func TestOverlappingBanSources(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -52,13 +66,13 @@ func TestOverlappingBanSources(t *testing.T) {
 			if fw.bans != 1 {
 				t.Fatalf("firewall bans = %d, want 1", fw.bans)
 			}
-			if removed, err := manager.Release(ctx, "203.0.113.10", tc.sources[0]); err != nil || removed {
+			if removed, err := release(manager, "203.0.113.10", tc.sources[0]); err != nil || removed {
 				t.Fatalf("first release removed ban: removed=%v err=%v", removed, err)
 			}
 			if fw.unbans != 0 {
 				t.Fatal("first source release unbanned a still-owned IP")
 			}
-			if removed, err := manager.Release(ctx, "203.0.113.10", tc.sources[1]); err != nil || !removed {
+			if removed, err := release(manager, "203.0.113.10", tc.sources[1]); err != nil || !removed {
 				t.Fatalf("last release failed: removed=%v err=%v", removed, err)
 			}
 			if fw.unbans != 1 {
@@ -80,7 +94,7 @@ func TestFeedRenewalAndExpiry(t *testing.T) {
 	if _, err := manager.Claim(ctx, ip, false, "blocklist:feed", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := manager.Expire(ctx, ip); err != nil || removed {
+	if removed, err := expire(manager, ip); err != nil || removed {
 		t.Fatalf("renewed feed was expired: removed=%v err=%v", removed, err)
 	}
 	if fw.unbans != 0 {
