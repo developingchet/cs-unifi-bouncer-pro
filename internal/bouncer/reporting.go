@@ -15,13 +15,30 @@ type DecisionReporter interface {
 	// Submit takes decisions the LAPI listed at the given time without
 	// waiting. snapshot marks a list of every active decision.
 	Submit(decisions []abuseipdb.Decision, at time.Time, snapshot bool)
+	// Ended takes decisions the LAPI listed as over, without waiting.
+	Ended(decisions []abuseipdb.Decision, at time.Time)
 }
 
 // report hands the decisions this CrowdSec installation made to the reporter.
 func (b *Bouncer) report(decisions []*decision.Decision, at time.Time, snapshot bool) {
+	if b.Reporter != nil {
+		b.Reporter.Submit(localDecisions(decisions), at, snapshot)
+	}
+}
+
+// reportEnded tells the reporter which decisions of this CrowdSec installation
+// are over.
+func (b *Bouncer) reportEnded(decisions []*decision.Decision, at time.Time) {
 	if b.Reporter == nil {
 		return
 	}
+	if ended := localDecisions(decisions); len(ended) > 0 {
+		b.Reporter.Ended(ended, at)
+	}
+}
+
+// localDecisions converts the decisions this CrowdSec installation made.
+func localDecisions(decisions []*decision.Decision) []abuseipdb.Decision {
 	var local []abuseipdb.Decision
 	for _, d := range decisions {
 		if d == nil || !abuseipdb.LocalOrigin(deref(d.Origin)) {
@@ -38,7 +55,7 @@ func (b *Bouncer) report(decisions []*decision.Decision, at time.Time, snapshot 
 			Duration: deref(d.Duration),
 		})
 	}
-	b.Reporter.Submit(local, at, snapshot)
+	return local
 }
 
 // ReportActions is what the report endpoints act on.

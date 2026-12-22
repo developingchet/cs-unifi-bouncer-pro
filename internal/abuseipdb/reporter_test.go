@@ -323,6 +323,142 @@ func TestBaseline_EmptySnapshot(t *testing.T) {
 	h.waitReports(addrA)
 }
 
+// TestBaseline_LooserFilters relaxes every setting that excluded a ban. The bans
+// themselves are old by then and must not be published as new ones.
+func TestBaseline_LooserFilters(t *testing.T) {
+	manual := detection(addrA)
+	manual.Origin = "cscli"
+	short := detection(addrC)
+	short.Duration = "5m"
+	excluded := detection("198.51.100.4")
+	excluded.Scenario = "crowdsecurity/http-probing"
+	bans := []Decision{manual, detection(addrB), short, excluded}
+
+	h := newHarness(t, func(c *Config) {
+		c.Whitelist = []netip.Prefix{netip.MustParsePrefix(addrB + "/32")}
+		c.ScenarioExclude = []string{"probing"}
+		c.MinDuration = time.Hour
+	})
+	h.run()
+	h.Submit(bans[:2], testStart, true)
+	h.waitStatus("the baseline", func(s Status) bool { return s.BaselineDone })
+	h.submit(bans[2:]...)
+	h.waitDrained()
+
+	h.restart(func(c *Config) {
+		c.ReportManual, c.Whitelist, c.ScenarioExclude, c.MinDuration = true, nil, nil, 0
+	})
+	h.Submit(append(bans, detection("198.51.100.5")), testStart.Add(time.Minute), true)
+	h.waitReports("198.51.100.5")
+	h.waitDrained()
+	wantEqual(t, "reports", h.api.reported(), []string{"198.51.100.5"})
+}
+
+func TestBaseline_AfterLongGap(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		gap  time.Duration
+		want []string
+	}{
+		{"short", maxGap, []string{addrB}},
+		{"long", maxGap + time.Second, []string{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			long := func(addr string) Decision {
+				d := detection(addr)
+				d.Duration = "720h"
+				return d
+			}
+			h := newHarness(t, nil)
+			h.run()
+			h.Submit([]Decision{long(addrA)}, testStart, true)
+			h.waitStatus("the baseline", func(s Status) bool { return s.BaselineDone })
+			h.stop()
+
+			h.clock.set(testStart.Add(tt.gap))
+			h.restart(nil)
+			h.Submit([]Decision{long(addrA), long(addrB)}, h.clock.Now(), true)
+			h.waitStatus("the baseline", func(s Status) bool { return s.BaselineDone })
+			h.waitReports(tt.want...)
+
+			h.submit(long(addrC))
+			h.waitReports(append(tt.want, addrC)...)
+		})
+	}
+}
+
+// TestLongBan_ReportedOnce delivers the list a ban of 48 hours still appears in
+// right after the ban has ended.
+func TestLongBan_ReportedOnce(t *testing.T) {
+	h := newHarness(t, nil)
+	h.run()
+	h.Submit(nil, testStart, true)
+	ban := detection(addrA)
+	ban.Duration = "48h"
+	h.submit(ban)
+	h.waitReports(addrA)
+	h.waitDrained()
+
+	h.clock.set(testStart.Add(48*time.Hour + time.Second))
+	ban.Duration = "1s"
+	h.Submit([]Decision{ban, detection(addrB)}, testStart.Add(48*time.Hour-time.Second), true)
+	h.waitReports(addrA, addrB)
+	h.waitDrained()
+	wantEqual(t, "reports", h.api.reported(), []string{addrA, addrB})
+}
+
+func TestEnded_WithdrawsQueuedReport(t *testing.T) {
+	const later = 10 * time.Minute
+	left := func(addr, duration string) Decision {
+		d := detection(addr)
+		d.Duration = duration
+		return d
+	}
+	tests := []struct {
+		name   string
+		answer func(h *harness, at time.Time)
+		want   int // reports left of two
+	}{
+		{"lifted", func(h *harness, at time.Time) { h.Ended([]Decision{left(addrA, "-1s")}, at) }, 1},
+		{"ran out", func(h *harness, at time.Time) { h.Ended([]Decision{left(addrA, "-1s")}, at.Add(4*time.Hour)) }, 2},
+		{"another decision", func(h *harness, at time.Time) {
+			other := detection(addrA)
+			other.UUID = "other"
+			h.Ended([]Decision{other}, at)
+		}, 2},
+		{"other origin", func(h *harness, at time.Time) {
+			other := detection(addrA)
+			other.Origin = "CAPI"
+			h.Ended([]Decision{other}, at)
+		}, 2},
+		{"missing in a list", func(h *harness, at time.Time) { h.Submit([]Decision{detection(addrB)}, at, true) }, 1},
+		{"list from before it was queued", func(h *harness, _ time.Time) {
+			h.Submit([]Decision{detection(addrB)}, testStart.Add(-time.Second), true)
+		}, 2},
+		{"empty list", func(h *harness, at time.Time) { h.Submit(nil, at, true) }, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.api.respondStatus(429, ``, "Retry-After", "7200")
+			h.run()
+			h.Submit(nil, testStart.Add(-time.Hour), true)
+			h.submit(detection(addrA), detection(addrB))
+			h.waitPaused(PauseRateLimited)
+
+			h.clock.set(testStart.Add(later))
+			tt.answer(h, testStart.Add(later))
+			// The marker is recorded after the answer.
+			h.submit(detection(addrC))
+			eventually(t, "the marker", func() bool {
+				queued, err := h.store.queued(netip.MustParseAddr(addrC))
+				return err == nil && queued
+			})
+			wantEqual(t, "queued reports", h.Status().Queued, tt.want+1)
+		})
+	}
+}
+
 func TestRestart_KeepsPauseAndQueue(t *testing.T) {
 	tests := []struct {
 		name    string

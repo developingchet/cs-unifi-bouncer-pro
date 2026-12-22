@@ -237,6 +237,7 @@ func (b *Bouncer) consumeStream(ctx context.Context, stream <-chan decisionBlock
 				}
 			}
 			b.report(block.decisions.New, block.at, !durable)
+			b.reportEnded(block.decisions.Deleted, block.at)
 			complete := b.handleDecisionBlock(ctx, block.decisions, "stream", block.at)
 			if !complete {
 				// A persistence failure or shutdown can cut a block short. The callbacks

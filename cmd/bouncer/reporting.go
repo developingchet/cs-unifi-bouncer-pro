@@ -189,8 +189,9 @@ same account. Reports of other accounts are not affected. While the bouncer
 runs, it does this itself through its health server (run the command inside the
 bouncer's container).
 
-The ban stays; lift it with unban. A later CrowdSec decision about the address
-is reported again unless ABUSEIPDB_REPORT_WHITELIST or BLOCK_WHITELIST lists it.`,
+The ban stays; lift it with unban. A CrowdSec decision made more than 24 hours
+after the last report about the address is reported again unless
+ABUSEIPDB_REPORT_WHITELIST or BLOCK_WHITELIST lists it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			addr, err := netip.ParseAddr(args[0])

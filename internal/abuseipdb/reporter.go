@@ -67,9 +67,10 @@ func (c Config) validate() error {
 	return nil
 }
 
-// block is what one Submit call leaves for Run.
+// block is what one Submit or Ended call leaves for Run.
 type block struct {
 	candidates []candidate
+	ended      []string // keys of decisions that are over
 	at         time.Time
 	snapshot   bool
 }
@@ -163,19 +164,45 @@ func (r *Reporter) Submit(decisions []Decision, at time.Time, snapshot bool) {
 	b := block{at: at, snapshot: snapshot}
 	for i := range decisions {
 		d := &decisions[i]
-		if !r.filter.local(d) {
+		if !LocalOrigin(d.Origin) {
 			continue
 		}
 		c, reason := r.filter.admit(d, at)
-		if reason != "" {
+		if c.key == "" {
 			skippedTotal.WithLabelValues(reason).Inc()
 			continue
 		}
 		b.candidates = append(b.candidates, c)
 	}
-	if len(b.candidates) == 0 && !snapshot {
+	if len(b.candidates) > 0 || snapshot {
+		r.hand(b)
+	}
+}
+
+// Ended takes the decisions the LAPI listed as over at the given time. The
+// queued report of one that was lifted before it ran out is withdrawn. Like
+// Submit it never waits; the next snapshot makes up for a call that is dropped.
+func (r *Reporter) Ended(decisions []Decision, at time.Time) {
+	if r.stopped.Load() || r.dry != nil {
 		return
 	}
+	b := block{at: at}
+	for i := range decisions {
+		d := &decisions[i]
+		if !LocalOrigin(d.Origin) {
+			continue
+		}
+		if addr, err := parseAddr(d.Value); err == nil {
+			b.ended = append(b.ended, decisionKey(d, addr))
+		}
+	}
+	if len(b.ended) > 0 {
+		r.hand(b)
+	}
+}
+
+// hand passes a block to Run, or drops it while Run is too far behind.
+func (r *Reporter) hand(b block) {
 	select {
 	case r.blocks <- b:
 		r.dropping.Store(false)
@@ -235,10 +262,19 @@ func (r *Reporter) Run(ctx context.Context) error {
 	return nil
 }
 
-// resume restores the pause a previous Run left behind.
+// resume restores the pause a previous Run left behind, and starts over with a
+// baseline when that was too long ago.
 func (r *Reporter) resume() error {
 	if r.store == nil {
 		return nil
+	}
+	forgot, err := r.store.forgetBaseline(r.now())
+	if err != nil {
+		return fmt.Errorf("resume AbuseIPDB reporting: %w", err)
+	}
+	if forgot {
+		r.log.Info().Stringer("max_gap", maxGap).
+			Msg("AbuseIPDB reporting was off for too long to date the bans made meanwhile; they are not reported")
 	}
 	p, err := r.store.resume(r.now(), r.cfg.DailyLimit)
 	if err != nil {
@@ -279,6 +315,7 @@ func (r *Reporter) record(ctx context.Context, b block) {
 		r.recordBaseline(ctx, b)
 	} else {
 		r.enqueue(ctx, b)
+		r.withdrawEnded(b)
 	}
 	if b.snapshot {
 		r.maintain()
@@ -322,6 +359,34 @@ func (r *Reporter) enqueue(ctx context.Context, b block) {
 			r.log.Warn().Int("decisions", full).Int("queue_size", maxQueue).Msg("the AbuseIPDB report queue is full, skipping decisions")
 		}
 		rest = rest[n:]
+	}
+}
+
+// withdrawEnded drops the queued reports of the decisions that b says were
+// lifted: those it names, and for a snapshot those it does not list. An empty
+// snapshot says nothing, because a LAPI that lost its database sends one too.
+func (r *Reporter) withdrawEnded(b block) {
+	if len(b.ended) == 0 && (!b.snapshot || len(b.candidates) == 0) {
+		return
+	}
+	named := make(map[string]struct{}, len(b.ended)+len(b.candidates))
+	for _, key := range b.ended {
+		named[key] = struct{}{}
+	}
+	for _, c := range b.candidates {
+		named[c.key] = struct{}{}
+	}
+	n, err := r.store.withdrawEnded(func(key string) bool {
+		_, ok := named[key]
+		return ok != b.snapshot
+	}, b.at)
+	if err != nil {
+		r.stateFailed(err)
+		return
+	}
+	if n > 0 {
+		countSkipped(map[string]int{skipDeleted: n})
+		r.log.Info().Int("reports", n).Msg("withdrew queued AbuseIPDB reports whose ban was lifted in CrowdSec")
 	}
 }
 
@@ -513,6 +578,9 @@ func (r *Reporter) maintain() {
 		return
 	}
 	dropped, err := r.store.prune(r.now())
+	if err == nil {
+		err = r.store.seen(r.now())
+	}
 	if err != nil {
 		r.stateFailed(err)
 		return
@@ -552,8 +620,9 @@ type UnreportResult struct {
 }
 
 // Unreport withdraws a queued report about addr and deletes the reports this
-// account made about it. It works whether or not Run is running. A later
-// decision about the address is reported again unless a filter excludes it.
+// account made about it. It works whether or not Run is running. A decision made
+// after the cooldown of the address is reported again unless a filter excludes
+// it.
 func (r *Reporter) Unreport(ctx context.Context, addr netip.Addr) (UnreportResult, error) {
 	var result UnreportResult
 	if r.store == nil {

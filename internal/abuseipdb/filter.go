@@ -33,6 +33,7 @@ const (
 	skipQueueFull   = "queue_full"
 	skipBufferFull  = "buffer_full"
 	skipExpired     = "expired"
+	skipDeleted     = "decision_deleted"
 	skipCorrupt     = "corrupt"
 	skipStateError  = "state_error"
 )
@@ -127,20 +128,24 @@ type Decision struct {
 	Duration string
 }
 
-// candidate is a decision that passed the filters.
+// candidate is a decision that names one address. One with a skip reason is not
+// reported, but it is remembered like the others: it must not pass for a new
+// decision once the setting that excluded it has changed.
 type candidate struct {
 	key      string // identifies the decision across polls and restarts
+	skip     string // why the decision is not reported; "" = it is
 	addr     netip.Addr
 	scenario string // as it may appear in a public report
 	manual   bool
 	endsAt   time.Time
 }
 
-// decisionKey identifies a decision by its UUID when the LAPI sends one, else
-// by its database ID together with the address, because a recreated LAPI
-// database starts counting IDs from 1 again.
+// decisionKey identifies a decision by its database ID together with the
+// address, because a recreated LAPI database starts counting IDs from 1 again.
+// The UUID stands in for a missing ID only: some LAPI releases send it in the
+// decision stream but not in the decision list.
 func decisionKey(d *Decision, addr netip.Addr) string {
-	if d.UUID != "" {
+	if d.ID == 0 && d.UUID != "" {
 		return "uuid:" + d.UUID
 	}
 	return fmt.Sprintf("id:%d:%s", d.ID, addr)
@@ -173,16 +178,10 @@ func newFilter(cfg Config) *filter {
 	return f
 }
 
-// local reports whether the decision was made by this CrowdSec installation
-// and is of an origin that is reported. Almost every decision of a large
-// snapshot fails this check, so it comes before any other.
-func (f *filter) local(d *Decision) bool {
-	return d.Origin == originDetection || (f.manual && d.Origin == originManual)
-}
-
-// admit applies every filter but local to a decision received at the given
-// time. It returns the reason the decision is skipped, or "" when it may be
-// reported.
+// admit applies the filters to a decision of this CrowdSec installation that
+// was received at the given time. It returns the reason the decision is
+// skipped, or "" when it may be reported. A decision that no setting can make
+// reportable, because it is no ban of a single address, gives no candidate.
 func (f *filter) admit(d *Decision, at time.Time) (candidate, string) {
 	if !strings.EqualFold(d.Type, "ban") {
 		return candidate{}, skipType
@@ -196,14 +195,6 @@ func (f *filter) admit(d *Decision, at time.Time) (candidate, string) {
 	}
 	// A duration that does not parse counts as none.
 	duration, _ := time.ParseDuration(d.Duration)
-	if f.minDuration > 0 && duration < f.minDuration-durationSlack {
-		return candidate{}, skipDuration
-	}
-	// The generated reason of a manual decision is checked as well as the text
-	// that replaces it.
-	if f.scenarioExcluded(d.Scenario) {
-		return candidate{}, skipScenario
-	}
 	c := candidate{
 		key:      decisionKey(d, addr),
 		addr:     addr,
@@ -211,7 +202,17 @@ func (f *filter) admit(d *Decision, at time.Time) (candidate, string) {
 		manual:   d.Origin == originManual,
 		endsAt:   at.Add(duration),
 	}
-	return c, f.recheck(c.addr, c.scenario, c.manual)
+	c.skip = f.recheck(c.addr, c.scenario, c.manual)
+	switch {
+	case c.skip != "":
+	case f.minDuration > 0 && duration < f.minDuration-durationSlack:
+		c.skip = skipDuration
+	case f.scenarioExcluded(d.Scenario):
+		// The generated reason of a manual decision is checked as well as the
+		// text that replaces it.
+		c.skip = skipScenario
+	}
+	return c, c.skip
 }
 
 // recheck applies the filters that hold for an address and scenario at any
