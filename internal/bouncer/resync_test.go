@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/storage"
 )
 
@@ -110,8 +110,8 @@ func TestResync_NullListIsEmpty(t *testing.T) {
 }
 
 func TestDecodeDecisions_RejectsOversizedBody(t *testing.T) {
-	body := strings.NewReader("[" + strings.Repeat(" ", resyncMaxBody) + "]")
-	if _, err := decodeDecisions(body); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	body := strings.NewReader("[" + strings.Repeat(" ", int(resyncLimits.body)) + "]")
+	if _, err := decodeDecisions(body, resyncLimits); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("err = %v, want size error", err)
 	}
 }
@@ -120,14 +120,14 @@ func TestDecodeDecisions_DecisionCountLimit(t *testing.T) {
 	list := func(n int) string {
 		return "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]"
 	}
-	got, err := decodeDecisions(strings.NewReader(list(resyncMaxDecisions)))
+	got, err := decodeDecisions(strings.NewReader(list(resyncLimits.decisions)), resyncLimits)
 	if err != nil {
 		t.Fatalf("list at the limit: %v", err)
 	}
-	if len(got) != resyncMaxDecisions {
-		t.Fatalf("decoded %d decisions, want %d", len(got), resyncMaxDecisions)
+	if len(got) != resyncLimits.decisions {
+		t.Fatalf("decoded %d decisions, want %d", len(got), resyncLimits.decisions)
 	}
-	if _, err := decodeDecisions(strings.NewReader(list(resyncMaxDecisions + 1))); err == nil ||
+	if _, err := decodeDecisions(strings.NewReader(list(resyncLimits.decisions+1)), resyncLimits); err == nil ||
 		!strings.Contains(err.Error(), "more than") {
 		t.Fatalf("err = %v, want a decision count error", err)
 	}
@@ -155,7 +155,7 @@ func TestDecodeDecisions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := decodeDecisions(strings.NewReader(tt.body))
+			got, err := decodeDecisions(strings.NewReader(tt.body), resyncLimits)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want it to mention %q", err, tt.wantErr)
@@ -184,8 +184,8 @@ func TestResync_SkipsDecisionsDeletedDuringTheResync(t *testing.T) {
 	var b *Bouncer
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		action, scope, ip := "ban", "ip", "203.0.113.2"
-		deleted := &models.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
-		b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream", time.Now())
+		deleted := &decision.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
+		b.handleDecisionBlock(context.Background(), &decision.StreamResponse{Deleted: []*decision.Decision{deleted}}, "stream", time.Now())
 		_, _ = w.Write([]byte(resyncDecisions))
 	}))
 	defer srv.Close()
@@ -217,8 +217,8 @@ func TestResync_SkipsDecisionsDeletedDuringTheResync(t *testing.T) {
 func TestResync_DeletionsDoNotOutliveTheResync(t *testing.T) {
 	b, jobs, _ := newResyncBouncer(t, resyncDecisions, http.StatusOK)
 	action, scope, ip := "ban", "ip", "203.0.113.2"
-	deleted := &models.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
-	b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{Deleted: []*models.Decision{deleted}}, "stream", time.Now())
+	deleted := &decision.Decision{ID: 2, Type: &action, Scope: &scope, Value: &ip}
+	b.handleDecisionBlock(context.Background(), &decision.StreamResponse{Deleted: []*decision.Decision{deleted}}, "stream", time.Now())
 	*jobs = nil
 
 	if err := b.resync(context.Background()); err != nil {

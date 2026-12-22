@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/metrics"
 	"github.com/rs/zerolog"
 )
@@ -78,18 +77,18 @@ const (
 
 // Filter runs a new CrowdSec decision through the 8-stage pipeline.
 // Returns a FilterResult with Passed=true if the decision should be acted on.
-func Filter(d *models.Decision, cfg FilterConfig, log zerolog.Logger) FilterResult {
+func Filter(d *Decision, cfg FilterConfig, log zerolog.Logger) FilterResult {
 	return filter(d, cfg, log, false)
 }
 
 // FilterDeleted runs a deleted CrowdSec decision through the pipeline. The
 // stream reports a deletion with the decision's original type ("ban"), so the
 // caller has to say it is a deletion.
-func FilterDeleted(d *models.Decision, cfg FilterConfig, log zerolog.Logger) FilterResult {
+func FilterDeleted(d *Decision, cfg FilterConfig, log zerolog.Logger) FilterResult {
 	return filter(d, cfg, log, true)
 }
 
-func filter(d *models.Decision, cfg FilterConfig, log zerolog.Logger, deleted bool) FilterResult {
+func filter(d *Decision, cfg FilterConfig, log zerolog.Logger, deleted bool) FilterResult {
 	if d == nil || d.Type == nil || d.Scope == nil || d.Value == nil {
 		metrics.DecisionsFiltered.WithLabelValues(stageParse, "missing_field").Inc()
 		log.Warn().Msg("filtered: decision is missing required fields")

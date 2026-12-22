@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 	"golang.org/x/time/rate"
 )
 
@@ -29,10 +29,10 @@ func TestConsumeStream_OnStartupSyncedFiresOnceAfterFirstBatch(t *testing.T) {
 	go func() { done <- b.consumeStream(context.Background(), stream, runErr) }()
 
 	id, action, scope, ip, dur := int64(1), "ban", "ip", "203.0.113.7", "1h"
-	stream <- decisionBlock{&models.DecisionsStreamResponse{New: []*models.Decision{
+	stream <- decisionBlock{&decision.StreamResponse{New: []*decision.Decision{
 		{ID: id, Type: &action, Scope: &scope, Value: &ip, Duration: &dur},
 	}}, time.Now()}
-	stream <- decisionBlock{&models.DecisionsStreamResponse{}, time.Now()}
+	stream <- decisionBlock{&decision.StreamResponse{}, time.Now()}
 	runErr <- errors.New("lapi gone")
 
 	select {
@@ -61,8 +61,8 @@ func TestConsumeStream_OnStartupSyncedRunsEveryCallbackInOrder(t *testing.T) {
 	runErr := make(chan error, 1)
 	done := make(chan error, 1)
 	go func() { done <- b.consumeStream(context.Background(), stream, runErr) }()
-	stream <- decisionBlock{&models.DecisionsStreamResponse{}, time.Now()}
-	stream <- decisionBlock{&models.DecisionsStreamResponse{}, time.Now()}
+	stream <- decisionBlock{&decision.StreamResponse{}, time.Now()}
+	stream <- decisionBlock{&decision.StreamResponse{}, time.Now()}
 	runErr <- context.Canceled
 	if err := <-done; err != nil {
 		t.Fatalf("consumeStream = %v, want nil on cancellation", err)

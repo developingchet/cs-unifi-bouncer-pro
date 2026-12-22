@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crowdsecurity/crowdsec/pkg/models"
 	"github.com/developingchet/cs-unifi-bouncer-pro/internal/config"
+	"github.com/developingchet/cs-unifi-bouncer-pro/internal/decision"
 )
 
 func TestBouncer_BlockDecisionTypes(t *testing.T) {
@@ -28,8 +28,8 @@ func TestBouncer_BlockDecisionTypes(t *testing.T) {
 				return make([]error, len(batch))
 			}
 			typ, scope, ip := "captcha", "ip", "198.51.100.9"
-			d := &models.Decision{ID: 7, Type: &typ, Scope: &scope, Value: &ip}
-			b.handleDecisionBlock(context.Background(), &models.DecisionsStreamResponse{New: []*models.Decision{d}}, "stream", time.Now())
+			d := &decision.Decision{ID: 7, Type: &typ, Scope: &scope, Value: &ip}
+			b.handleDecisionBlock(context.Background(), &decision.StreamResponse{New: []*decision.Decision{d}}, "stream", time.Now())
 			if len(jobs) != tt.wantJobs {
 				t.Fatalf("jobs = %+v, want %d", jobs, tt.wantJobs)
 			}

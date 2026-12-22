@@ -62,6 +62,16 @@ func ReadSyncState() (SyncState, error) {
 	return state, nil
 }
 
+// LastStreamPull returns when a stream response was last processed, or the zero
+// time before the first.
+func LastStreamPull() (time.Time, error) {
+	sec, err := gaugeValue(StreamPull)
+	if err != nil || sec <= 0 {
+		return time.Time{}, err
+	}
+	return time.Unix(int64(sec), 0).UTC(), nil
+}
+
 func gaugeValue(g prometheus.Gauge) (float64, error) {
 	var m dto.Metric
 	if err := g.Write(&m); err != nil {
