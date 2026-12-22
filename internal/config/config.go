@@ -249,6 +249,11 @@ func Load() (*Config, error) {
 			"FIREWALL_FLUSH_CONCURRENCY has no effect: shards are written one at a time; remove it")
 	}
 
+	if cfg.DecisionRateLimit > 0 {
+		cfg.DeprecationWarnings = append(cfg.DeprecationWarnings,
+			"DECISION_RATE_LIMIT and DECISION_BURST_SIZE are deprecated and will be removed in 3.0: bans are written to the controller in batches, so pacing decisions only delays them")
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

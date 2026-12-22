@@ -457,6 +457,8 @@ On startup, stored bans that `BLOCK_WHITELIST` now covers, private addresses, an
 
 ## Decision Rate Limiting
 
+> **Deprecated.** These settings will be removed in 3.0. Bans are written to the controller in batches, so pacing decisions only delays them. Setting a limit logs a warning at startup.
+
 A token-bucket rate limiter can throttle how fast decisions are dequeued and applied to UniFi during large ban waves. When the limiter is active, excess decisions are queued and processed as tokens refill. Every decision counts, so an address with several decisions uses several tokens. Only bans are limited; deleted and expired decisions are applied at once, so a restart against a LAPI holding many expired decisions does not stay unready while they are worked through.
 
 | Variable | Default | Description |
