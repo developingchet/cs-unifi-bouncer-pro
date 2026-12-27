@@ -148,7 +148,7 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload Trivy SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: trivy-results.sarif
@@ -382,7 +382,7 @@ jobs:
           subject-path: dist/cs-unifi-bouncer-pro-linux-*
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5  # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3.1.0
         with:
           generate_release_notes: true
           body: |
